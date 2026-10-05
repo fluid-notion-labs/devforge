@@ -133,10 +133,32 @@ impl TuiModel {
 }
 
 /// Run the TUI against the daemon socket at `socket_path` (see DEVFORGE_SOCKET).
+/// If no daemon is listening, try to spawn one detached (`<engine bin> serve`
+/// next to this binary) and wait briefly for the socket to appear.
 pub async fn run(socket_path: &Path) -> Result<(), TuiError> {
+    if let Err(e) = Client::connect(socket_path).await {
+        spawn_detached_daemon().map_err(|why| {
+            TuiError::Engine(format!(
+                "no daemon on {} ({e}) and spawn failed: {why}",
+                socket_path.display()
+            ))
+        })?;
+        // Poll by *connecting*, not by checking the file: a stale socket file
+        // from a killed daemon exists but refuses connections (and the fresh
+        // daemon needs a beat to open sqlite and bind).
+        for _ in 0..50 {
+            if Client::connect(socket_path).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
     let mut client = Client::connect(socket_path)
         .await
-        .map_err(|e| TuiError::Engine(e.to_string()))?;
+        .map_err(|_| TuiError::Engine(format!(
+            "spawned the daemon, but {} is still not answering after ~10s (see .devforge/daemon.log)",
+            socket_path.display()
+        )))?;
 
     // Stream events arrive on their own connection.
     let (net_tx, mut net_rx) = mpsc::unbounded_channel();
@@ -370,4 +392,48 @@ fn teardown() -> Result<(), TuiError> {
     )?;
     disable_raw_mode()?;
     Ok(())
+}
+
+/// Spawn the engine sibling binary detached, mirroring `devforge serve`:
+/// re-exec under setsid, stdio → `.devforge/daemon.log`, parent returns.
+fn spawn_detached_daemon() -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    // Engine binary lives next to us (same target dir / install prefix).
+    let engine = std::env::current_exe()?
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no parent dir"))?
+        .join("devforge-core");
+    if !engine.is_file() {
+        return Err(std::io::Error::other(format!(
+            "{} not found — install the daemon or run `devforge serve` by hand",
+            engine.display()
+        )));
+    }
+    let root = std::env::current_dir()?;
+    let log = root.join(".devforge/daemon.log");
+    std::fs::create_dir_all(log.parent().unwrap())?;
+    let logf = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)?;
+    let errf = logf.try_clone()?;
+    // `pre_exec` is unsafe because it runs between fork and exec: nothing here
+    // may allocate; libc::setsid just makes a syscall and returns its result.
+    unsafe {
+        Command::new(&engine)
+            .arg("serve")
+            .env("DEVFORGE_FOREGROUND", "1")
+            .stdout(Stdio::from(logf))
+            .stderr(Stdio::from(errf))
+            .stdin(Stdio::null())
+            .pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })
+            .spawn()
+    }
 }

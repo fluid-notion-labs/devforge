@@ -251,6 +251,7 @@ dependencies = [
  "anyhow",
  "crossterm 0.29.0",
  "devforge-core",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

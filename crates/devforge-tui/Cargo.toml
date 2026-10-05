@@ -13,3 +13,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
+libc = { workspace = true } # setsid for spawning a detached daemon on demand

@@ -1,0 +1,12 @@
+[2m2026-10-05T01:26:15.961898Z[0m [32m INFO[0m [2mdevforge_core::store[0m[2m:[0m store opened (WAL, migrations current) [3mpath[0m[2m=[0m/home/nick/projects/open-source/devforge/.devforge/state.sqlite3
+[2m2026-10-05T01:26:15.962043Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m engine open [3mroot[0m[2m=[0m/home/nick/projects/open-source/devforge [3mname[0m[2m=[0mdevforge
+devforge: IPC socket at /home/nick/projects/open-source/devforge/.devforge/socket
+[2m2026-10-05T01:26:15.965098Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m IPC listening [3msocket[0m[2m=[0m/home/nick/projects/open-source/devforge/.devforge/socket
+[2m2026-10-05T01:26:56.094499Z[0m [32m INFO[0m [2mdevforge_core::store[0m[2m:[0m store opened (WAL, migrations current) [3mpath[0m[2m=[0m/home/nick/projects/open-source/devforge/.devforge/state.sqlite3
+[2m2026-10-05T01:26:56.094609Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m engine open [3mroot[0m[2m=[0m/home/nick/projects/open-source/devforge [3mname[0m[2m=[0mdevforge
+devforge: IPC socket at /home/nick/projects/open-source/devforge/.devforge/socket
+[2m2026-10-05T01:26:56.095850Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m IPC listening [3msocket[0m[2m=[0m/home/nick/projects/open-source/devforge/.devforge/socket
+[2m2026-10-05T01:27:17.293066Z[0m [32m INFO[0m [2mdevforge_core::store[0m[2m:[0m store opened (WAL, migrations current) [3mpath[0m[2m=[0m/home/nick/projects/open-source/devforge/.devforge/state.sqlite3
+[2m2026-10-05T01:27:17.293147Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m engine open [3mroot[0m[2m=[0m/home/nick/projects/open-source/devforge [3mname[0m[2m=[0mdevforge
+devforge: IPC socket at /home/nick/projects/open-source/devforge/.devforge/socket
+[2m2026-10-05T01:27:17.293879Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m IPC listening [3msocket[0m[2m=[0m/home/nick/projects/open-source/devforge/.devforge/socket
