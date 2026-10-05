@@ -621,7 +621,7 @@ async fn transition_v(
 
 /// Strip CSI/ANSI escape sequences: `ESC [ ... <letter>` (colors, cursor
 /// moves) so provider patterns can't be defeated by mid-token codes.
-fn strip_ansi(s: &str) -> String {
+pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

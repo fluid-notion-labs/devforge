@@ -519,6 +519,10 @@ fn scroll_logs(model: &mut TuiModel, dir: isize) -> Option<(String, u64)> {
 }
 
 fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
+    // Diff-based backends keep stale glyphs wherever the previous frame
+    // wrote but this one doesn't; blank the whole surface first.
+    f.render_widget(ratatui::widgets::Clear, f.area());
+
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
             .areas(f.area());
@@ -619,7 +623,10 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
                 None,
             )
         });
-    let log_text: Vec<Line> = window.iter().map(|(_, l)| Line::from(l.clone())).collect();
+    let log_text: Vec<Line> = window
+        .iter()
+        .map(|(_, l)| Line::from(devforge_core::supervisor::strip_ansi(l)))
+        .collect();
     let title = match hint {
         Some(h) => format!("{log_title}  [{h}]"),
         None => log_title,
