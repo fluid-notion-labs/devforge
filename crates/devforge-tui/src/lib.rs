@@ -79,6 +79,8 @@ pub struct TuiModel {
     pub quit: bool,
     pub logs: HashMap<String, LogPane>,
     pub message: Option<String>,
+    /// Which pane owns the navigation keys (Tab toggles).
+    pub focus: Focus,
     /// How many lines fit in the logs pane (updated each draw).
     pub viewport: usize,
     /// How wide of a page the lazy backward loader fetches.
@@ -105,6 +107,13 @@ pub enum Row {
     Job(JobRow),
 }
 
+/// Which half owns the j/k keys and other nav.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Focus {
+    Services,
+    Logs,
+}
+
 impl Default for TuiModel {
     fn default() -> Self {
         Self {
@@ -118,6 +127,7 @@ impl Default for TuiModel {
             quit: false,
             logs: HashMap::new(),
             message: None,
+            focus: Focus::Services,
             viewport: 20,
             log_page: 200,
         }
@@ -306,10 +316,32 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             model.quit = true
         }
         KeyCode::Char('q') => model.quit = true,
-        KeyCode::Down | KeyCode::Char('j') => {
-            model.selected = (model.selected + 1).min(model.rows().len().saturating_sub(1))
+        KeyCode::Tab => {
+            model.focus = if model.focus == Focus::Services {
+                Focus::Logs
+            } else {
+                Focus::Services
+            };
+            model.message = None;
         }
-        KeyCode::Up | KeyCode::Char('k') => model.selected = model.selected.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            if model.focus == Focus::Logs {
+                if let Some((name, before)) = scroll_logs(model, 1) {
+                    load_older(model, client, &name, model.log_page.max(1) as u64, before).await;
+                }
+            } else {
+                model.selected = (model.selected + 1).min(model.rows().len().saturating_sub(1))
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            if model.focus == Focus::Logs {
+                if let Some((name, before)) = scroll_logs(model, -1) {
+                    load_older(model, client, &name, model.log_page.max(1) as u64, before).await;
+                }
+            } else {
+                model.selected = model.selected.saturating_sub(1)
+            }
+        }
         KeyCode::Char('L') => {
             if let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() {
                 load_pane(model, client, &row.name, model.log_page, None).await;
@@ -453,6 +485,39 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
     }
 }
 
+/// Nudge the focused service's log pane one line (`dir: ±1`-scale). Returns
+/// the paging input when scroll-up walked against the loaded top and older
+/// rows exist in the engine.
+fn scroll_logs(model: &mut TuiModel, dir: isize) -> Option<(String, u64)> {
+    let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
+        return None;
+    };
+    let up = dir > 0;
+    let (need_older, before) = {
+        let pane = model.logs.entry(row.name.clone()).or_default();
+        let len = pane.lines.len();
+        if up {
+            pane.follow = false;
+            pane.scroll += 1;
+            (
+                pane.has_more && pane.scroll >= pane.lines.len(),
+                pane.lines.first().map(|(at, _)| *at),
+            )
+        } else {
+            pane.scroll = pane.scroll.saturating_sub(1).min(len);
+            if pane.scroll == 0 {
+                pane.follow = true;
+            }
+            (false, None)
+        }
+    };
+    if need_older {
+        before.map(|b| (row.name.clone(), b))
+    } else {
+        None
+    }
+}
+
 fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
@@ -501,10 +566,15 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
         })
         .collect();
 
-    f.render_widget(
-        List::new(items).block(Block::new().borders(Borders::ALL).title("services")),
-        left_main,
-    );
+    let services_block = Block::new()
+        .borders(Borders::ALL)
+        .title("services")
+        .border_style(if model.focus == Focus::Services {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default()
+        });
+    f.render_widget(List::new(items).block(services_block), left_main);
 
     let selected = model.rows().get(model.selected).cloned();
     let service_name = match &selected {
@@ -554,10 +624,15 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
         Some(h) => format!("{log_title}  [{h}]"),
         None => log_title,
     };
-    f.render_widget(
-        Paragraph::new(log_text).block(Block::new().borders(Borders::ALL).title(title)),
-        right_logs,
-    );
+    let logs_block = Block::new()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(if model.focus == Focus::Logs {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default()
+        });
+    f.render_widget(Paragraph::new(log_text).block(logs_block), right_logs);
 
     if let Some(message) = &model.message {
         f.render_widget(
@@ -567,7 +642,7 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
     }
 
     let bar = Paragraph::new(format!(
-        " profile: {} | next: {}  (q quit, j/k select, s/x/r, L logs, p cycle profile, a start profile, u run job)",
+        " profile: {} | next: {}  (Tab focus, q quit, j/k scroll/select, s/x/r, L logs, p profile, a start, u run)",
         model.profile,
         model.queued_profile.as_deref().unwrap_or("default")
     ));
