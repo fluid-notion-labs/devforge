@@ -47,6 +47,8 @@ pub struct TuiModel {
     /// Profile selected for the *next* start (`a`); corresponds to the cycle.
     pub queued_profile: Option<String>,
     pub services: Vec<ServiceRow>,
+    pub jobs: Vec<JobRow>,
+    /// One cursor over the combined services+jobs list (`rows()` order).
     pub selected: usize,
     pub quit: bool,
     pub logs: HashMap<String, Vec<String>>,
@@ -60,6 +62,19 @@ pub struct ServiceRow {
     pub state: ServiceState,
 }
 
+#[derive(Clone)]
+pub struct JobRow {
+    pub name: String,
+    pub stale: bool,
+}
+
+/// Combined rows in cursor order.
+#[derive(Clone)]
+pub enum Row {
+    Service(ServiceRow),
+    Job(JobRow),
+}
+
 impl Default for TuiModel {
     fn default() -> Self {
         Self {
@@ -68,6 +83,7 @@ impl Default for TuiModel {
             profiles_idx: 0,
             queued_profile: None,
             services: Vec::new(),
+            jobs: Vec::new(),
             selected: 0,
             quit: false,
             logs: HashMap::new(),
@@ -77,6 +93,14 @@ impl Default for TuiModel {
 }
 
 impl TuiModel {
+    fn rows(&self) -> Vec<Row> {
+        self.services
+            .iter()
+            .map(|s| Row::Service(s.clone()))
+            .chain(self.jobs.iter().map(|j| Row::Job(j.clone())))
+            .collect()
+    }
+
     /// Cycle the queued (next-start) profile; returns the chosen name.
     fn cycle_profile(&mut self, forward: bool) -> Option<String> {
         if self.profiles.is_empty() {
@@ -110,7 +134,15 @@ impl TuiModel {
                 state: s.state,
             })
             .collect();
-        self.selected = self.selected.min(self.services.len().saturating_sub(1));
+        self.jobs = status
+            .jobs
+            .into_iter()
+            .map(|j| JobRow {
+                name: j.name,
+                stale: j.stale,
+            })
+            .collect();
+        self.selected = self.selected.min(self.rows().len().saturating_sub(1));
     }
 
     fn apply_stream(&mut self, event: StreamEvent) {
@@ -214,11 +246,11 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
         }
         KeyCode::Char('q') => model.quit = true,
         KeyCode::Down | KeyCode::Char('j') => {
-            model.selected = (model.selected + 1).min(model.services.len().saturating_sub(1))
+            model.selected = (model.selected + 1).min(model.rows().len().saturating_sub(1))
         }
         KeyCode::Up | KeyCode::Char('k') => model.selected = model.selected.saturating_sub(1),
         KeyCode::Char('L') => {
-            if let Some(row) = model.services.get(model.selected) {
+            if let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() {
                 match client.logs(&row.name, 100).await {
                     Ok(Logs { lines }) => {
                         model.logs.insert(
@@ -231,7 +263,7 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             }
         }
         key @ (KeyCode::Char('s') | KeyCode::Char('x') | KeyCode::Char('r')) => {
-            let Some(row) = model.services.get(model.selected) else {
+            let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
                 return;
             };
             let name = row.name.clone();
@@ -248,6 +280,31 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             match client.call(&verb).await {
                 Reply::Ok(_) => model.message = None,
                 Reply::Err { message } => model.message = Some(message),
+            }
+        }
+        KeyCode::Char('u') => {
+            if let Some(Row::Job(j)) = model.rows().get(model.selected).cloned() {
+                match client.run_job(&j.name).await {
+                    Ok(job) => {
+                        let exit = job
+                            .exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".into());
+                        let head = format!(
+                            "{}: exit {} ({})",
+                            j.name,
+                            exit,
+                            if job.success { "ok" } else { "FAILED" }
+                        );
+                        model
+                            .logs
+                            .entry(j.name.clone())
+                            .or_default()
+                            .extend(job.tail);
+                        model.message = Some(head);
+                    }
+                    Err(e) => model.message = Some(format!("run: {e}")),
+                }
             }
         }
         KeyCode::Char('p') | KeyCode::Char('P') => {
@@ -304,28 +361,42 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
     let [right_logs, right_msg] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(right);
 
-    let items: Vec<ListItem> = model
-        .services
+    let rows = model.rows();
+    let items: Vec<ListItem> = rows
         .iter()
         .enumerate()
-        .map(|(i, s)| {
+        .map(|(i, row)| {
             let selected = i == model.selected;
-            let style = Style::default()
-                .fg(dot_color(s.state))
-                .add_modifier(if selected {
+            let style = |fg: Color| {
+                Style::default().fg(fg).add_modifier(if selected {
                     Modifier::REVERSED | Modifier::BOLD
                 } else {
                     Modifier::empty()
-                });
-            ListItem::new(Line::styled(
-                format!(
-                    "{:>14}  {:>3}  {}",
-                    status_name(s.state),
-                    s.port.map(|p| format!(":{p}")).unwrap_or_default(),
-                    s.name,
-                ),
-                style,
-            ))
+                })
+            };
+            match row {
+                Row::Service(s) => ListItem::new(Line::styled(
+                    format!(
+                        "{:>14}  {:>3}  {}",
+                        status_name(s.state),
+                        s.port.map(|p| format!(":{p}")).unwrap_or_default(),
+                        s.name,
+                    ),
+                    style(dot_color(s.state)),
+                )),
+                Row::Job(j) => {
+                    if i > 0 && !matches!(rows[i - 1], Row::Job(_)) {
+                        // divider row before the jobs section
+                        return ListItem::new(Line::from("─".repeat(30)));
+                    }
+                    let fg = if j.stale { Color::Red } else { Color::Green };
+                    let badge = if j.stale { " STALE" } else { "" };
+                    ListItem::new(Line::styled(
+                        format!("{:>14}  {:>3}  {}{}", "run", "", j.name, badge),
+                        style(fg),
+                    ))
+                }
+            }
         })
         .collect();
 
@@ -358,7 +429,7 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
     }
 
     let bar = Paragraph::new(format!(
-        " profile: {} | next: {}  (q quit, j/k select, s/x/r, L logs, p cycle profile, a start profile)",
+        " profile: {} | next: {}  (q quit, j/k select, s/x/r, L logs, p cycle profile, a start profile, u run job)",
         model.profile,
         model.queued_profile.as_deref().unwrap_or("default")
     ));
