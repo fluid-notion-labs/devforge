@@ -1,9 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/devforge-core", "crates/devforge-tui"]
-# gpui is a future member (M4) — kept out so `cargo build` fetches no zed deps:
-# when ready, uncomment the second line and the gpui crate's own workspace-hack.
-# exclude = ["crates/devforge-gpui"]
+# gpui is a future member (M4) — kept out so `cargo build` fetches no zed deps.
+exclude = ["crates/devforge-gpui"]
 
 [workspace.dependencies]
 anyhow = "1"

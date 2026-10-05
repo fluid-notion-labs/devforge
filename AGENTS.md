@@ -24,6 +24,11 @@ Local dev scenario orchestrator (Rust). See `plan/index.md` (status),
 - Provider cap: npm / wrangler / cargo / exec. Everything else is `exec`.
 - Do not add dependencies without noting why (see `docs/architecture.md`).
 - gpui crate stays out of the build until M4.
+- Do not use heredocs (`<<EOF` etc.), `echo`/`printf` redirection, or `sed`/
+  `awk`/`python3` string surgery for writing or editing files — always use
+  the file tools (Read/Edit/Write). Python text-processing scripts on repo
+  files (string replace, append-inside-file, etc.) are exactly the failure
+  mode this rule prevents; use Edit instead.
 
 ## Committing
 
