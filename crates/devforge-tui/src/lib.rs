@@ -133,8 +133,6 @@ impl TuiModel {
 }
 
 /// Run the TUI against the daemon socket at `socket_path` (see DEVFORGE_SOCKET).
-/// If no daemon is listening, try to spawn one detached (`<engine bin> serve`
-/// next to this binary) and wait briefly for the socket to appear.
 pub async fn run(socket_path: &Path) -> Result<(), TuiError> {
     if let Err(e) = Client::connect(socket_path).await {
         devforge_core::ipc::spawn_detached_daemon(Path::new(".")).map_err(|why| {
@@ -172,6 +170,12 @@ pub async fn run(socket_path: &Path) -> Result<(), TuiError> {
     match client.status().await {
         Ok(status) => model.apply_status(status),
         Err(e) => model.message = Some(format!("status: {e}")),
+    }
+    // Blank scenario (no scenario.toml where the daemon booted) ⇒ say so in
+    // the toast instead of rendering a silently empty list.
+    if model.services.is_empty() {
+        model.message =
+            Some("no services in the loaded scenario — the daemon reads .devforge/scenario.toml or dev-scenario.toml in the repo root; edit and run devforge-cli reload".to_string());
     }
 
     let mut terminal = setup()?;
