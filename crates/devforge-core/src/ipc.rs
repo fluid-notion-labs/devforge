@@ -30,6 +30,9 @@ pub enum Verb {
     ServiceLogs {
         name: String,
         tail: Option<usize>,
+        /// Backwards pagination: rows strictly older than this ms epoch.
+        /// (Details in spec: default medium tail; scroll-up lazy-load.)
+        before: Option<u64>,
     },
     EventQuery {
         filter: Option<String>,
@@ -59,7 +62,16 @@ pub enum Reply {
 #[derive(Clone)]
 pub enum StreamEvent {
     Transition(Transition),
-    BuildSignal { service: String, signal: String },
+    BuildSignal {
+        service: String,
+        signal: String,
+    },
+    /// Live log line (following panes); `at` matches the sqlite row.
+    LogLine {
+        service: String,
+        at: u64,
+        line: String,
+    },
 }
 
 pub const DEFAULT_SOCKET_PATH: &str = ".devforge/socket";

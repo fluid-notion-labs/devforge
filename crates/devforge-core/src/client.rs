@@ -43,6 +43,8 @@ pub struct ServiceInfo {
 pub struct Logs {
     #[serde(default)]
     pub lines: Vec<crate::store::LogRow>,
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// Job row in ScenarioStatus (staleness badge + name for the jobs list).
@@ -108,10 +110,22 @@ impl Client {
     }
 
     pub async fn logs(&mut self, name: &str, tail: usize) -> Result<Logs> {
+        self.logs_page(name, Some(tail), None).await
+    }
+
+    /// Log page with backwards pagination: `before` fetches the next older
+    /// chunk; reply includes `has_more` for the scroll-up lazy-load.
+    pub async fn logs_page(
+        &mut self,
+        name: &str,
+        tail: Option<usize>,
+        before: Option<u64>,
+    ) -> Result<Logs> {
         match self
             .call(&Verb::ServiceLogs {
                 name: name.into(),
-                tail: Some(tail),
+                tail,
+                before,
             })
             .await
         {

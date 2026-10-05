@@ -65,6 +65,7 @@ command = "true"
         .dispatch(Verb::ServiceLogs {
             name: "sleeper".into(),
             tail: None,
+            before: None,
         })
         .await;
     let Reply::Ok(logs) = reply else {

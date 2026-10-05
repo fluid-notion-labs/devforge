@@ -21,8 +21,8 @@ use crate::supervisor::{Supervisor, now_ms};
 /// IPC connections.
 pub struct Engine {
     pub root: PathBuf,
+    pub store: Arc<Store>,
     scenario: RwLock<Scenario>,
-    store: Arc<Store>,
     sup: Arc<Supervisor>,
     events: tokio::sync::broadcast::Sender<crate::ipc::StreamEvent>,
 }
@@ -216,12 +216,18 @@ impl Engine {
                 Ok(()) => Reply::Ok(json!({ "reloaded": true })),
                 Err(e) => e.into_reply(),
             },
-            Verb::ServiceLogs { name, tail } => {
+            Verb::ServiceLogs { name, tail, before } => {
                 if !self.known_service(&name).await {
                     return EngineError::UnknownService { name }.into_reply();
                 }
-                match self.store.service_logs(name, tail.unwrap_or(100)).await {
-                    Ok(rows) => Reply::Ok(json!({ "lines": rows })),
+                match self
+                    .store
+                    .logs_page(name, tail.unwrap_or(200), before)
+                    .await
+                {
+                    Ok((rows, has_more)) => {
+                        Reply::Ok(json!({ "lines": rows, "has_more": has_more }))
+                    }
                     Err(e) => e.into_reply(),
                 }
             }

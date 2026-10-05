@@ -164,23 +164,37 @@ impl Store {
 
     /// Log tail for a service: last `tail` log_line rows, oldest last.
     pub async fn service_logs(&self, service: String, tail: usize) -> Result<Vec<LogRow>> {
+        Ok(self.logs_page(service, tail, None).await?.0)
+    }
+
+    /// Log page: newest `limit` rows (`at < before` when paging backwards),
+    /// oldest-last. `has_more` = older rows exist beyond the page.
+    pub async fn logs_page(
+        &self,
+        service: String,
+        limit: usize,
+        before: Option<u64>,
+    ) -> Result<(Vec<LogRow>, bool)> {
         self.conn
             .call(move |conn| -> rusqlite::Result<_> {
+                let before = before.map(|ms| ms as i64);
                 let mut stmt = conn.prepare(
                     "SELECT at, payload FROM events
                      WHERE service = ?1 AND kind = 'log_line'
-                     ORDER BY at DESC, id DESC LIMIT ?2",
+                       AND (?2 IS NULL OR at < ?2)
+                     ORDER BY at DESC, id DESC LIMIT ?3",
                 )?;
                 let mut rows = stmt
-                    .query_map(params![service, tail as i64], |r| {
+                    .query_map(params![service, before, limit as i64], |r| {
                         Ok(LogRow {
                             at: r.get::<_, i64>(0)? as u64,
                             line: r.get(1)?,
                         })
                     })?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
+                let has_more = rows.len() as i64 == limit as i64;
                 rows.reverse();
-                Ok(rows)
+                Ok((rows, has_more))
             })
             .await
             .map_err(|e| EngineError::StoreQuery {

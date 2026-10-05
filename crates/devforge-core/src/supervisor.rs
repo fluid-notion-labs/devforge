@@ -266,6 +266,12 @@ impl Supervisor {
                 let ts = now_ms();
                 let _ = store.append_log(name.clone(), line.clone(), ts).await;
                 live.lock().await.last_log_ms.store(ts, Ordering::Relaxed);
+                // Live log push (TUI/GPUI following panes).
+                let _ = events.send(StreamEvent::LogLine {
+                    service: name.clone(),
+                    at: ts,
+                    line: line.clone(),
+                });
                 // Patterns match on ANSI-stripped text (wrangler/vite slip
                 // color codes mid-token: "Ready on \x1b[32mhttp"); the raw
                 // line is what the sqlite log keeps.

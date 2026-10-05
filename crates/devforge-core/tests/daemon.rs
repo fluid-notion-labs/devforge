@@ -76,6 +76,7 @@ async fn status_roundtrip_and_unknown_verb() {
         &Verb::ServiceLogs {
             name: "web".into(),
             tail: None,
+            before: None,
         },
     )
     .await
@@ -139,4 +140,97 @@ async fn stream_subscriber_receives_events() {
         }
         other => panic!("expected BuildSignal, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn logs_page_paginates_backwards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+[services.web]
+provider = "exec"
+command = '''sh -c 'echo boot; while true; do sleep 1; done' '''
+[services.ghost]
+provider = "exec"
+command = "true"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+    engine
+        .dispatch(Verb::ServiceStart {
+            name: "web".into(),
+            wait_for_ready: None,
+        })
+        .await;
+
+    // write 7 log rows through the store
+    let now = devforge_core::supervisor::now_ms();
+    for i in 0..7 {
+        engine
+            .store
+            .append_log("ghost".into(), format!("line-{i}"), now + i)
+            .await
+            .unwrap();
+    }
+
+    // latest page: 3 newest, oldest last, has_more true
+    let reply = engine
+        .dispatch(Verb::ServiceLogs {
+            name: "ghost".into(),
+            tail: Some(3),
+            before: None,
+        })
+        .await;
+    let Reply::Ok(v) = reply else { panic!() };
+    let lines: Vec<&str> = v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["line"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, vec!["line-4", "line-5", "line-6"]);
+    assert_eq!(v["has_more"], serde_json::json!(true));
+
+    // next older page: strictly older than line-4's `at`
+    let before = v["lines"][0]["at"].as_u64().unwrap();
+    let reply = engine
+        .dispatch(Verb::ServiceLogs {
+            name: "ghost".into(),
+            tail: Some(3),
+            before: Some(before),
+        })
+        .await;
+    let Reply::Ok(v) = reply else { panic!() };
+    let lines: Vec<&str> = v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["line"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, vec!["line-1", "line-2", "line-3"]);
+
+    // exhaustive page: everything older than line-2, no more
+    let before = v["lines"][1]["at"].as_u64().unwrap();
+    let reply = engine
+        .dispatch(Verb::ServiceLogs {
+            name: "ghost".into(),
+            tail: Some(3),
+            before: Some(before),
+        })
+        .await;
+    let Reply::Ok(v) = reply else { panic!() };
+    let lines: Vec<&str> = v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["line"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, vec!["line-0", "line-1"]);
+    assert_eq!(v["has_more"], serde_json::json!(false));
 }

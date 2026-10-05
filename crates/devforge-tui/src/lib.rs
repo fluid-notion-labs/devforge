@@ -39,6 +39,32 @@ fn status_name(state: ServiceState) -> String {
         .unwrap_or_else(|| format!("{state:?}"))
 }
 
+#[derive(Clone)]
+pub struct LogPane {
+    /// Lines, oldest first. `(at, text)` — `at` anchors backward paging.
+    pub lines: Vec<(u64, String)>,
+    /// Older rows may exist in the store.
+    pub has_more: bool,
+    /// Follow the bottom (stream appends scroll the view).
+    pub follow: bool,
+    /// Lines pinned off the top of the viewport once `follow` is false.
+    pub scroll: usize,
+    /// A page has been fetched at least once (don't refetch empty history).
+    pub loaded: bool,
+}
+
+impl Default for LogPane {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            has_more: false,
+            follow: true,
+            scroll: 0,
+            loaded: false,
+        }
+    }
+}
+
 /// Everything the UI renders; updated from the IPC state stream.
 pub struct TuiModel {
     pub profile: String,
@@ -51,8 +77,12 @@ pub struct TuiModel {
     /// One cursor over the combined services+jobs list (`rows()` order).
     pub selected: usize,
     pub quit: bool,
-    pub logs: HashMap<String, Vec<String>>,
+    pub logs: HashMap<String, LogPane>,
     pub message: Option<String>,
+    /// How many lines fit in the logs pane (updated each draw).
+    pub viewport: usize,
+    /// How wide of a page the lazy backward loader fetches.
+    pub log_page: usize,
 }
 
 #[derive(Clone)]
@@ -88,6 +118,8 @@ impl Default for TuiModel {
             quit: false,
             logs: HashMap::new(),
             message: None,
+            viewport: 20,
+            log_page: 200,
         }
     }
 }
@@ -152,13 +184,30 @@ impl TuiModel {
                     row.state = t.to;
                 }
             }
+            StreamEvent::LogLine { service, at, line } => {
+                let pane = self.logs.entry(service).or_default();
+                pane.lines.push((at, line));
+                self.trim_logs();
+            }
             StreamEvent::BuildSignal { service, signal } => {
-                self.logs.entry(service).or_default().push(signal);
-                self.logs.iter_mut().for_each(|(_, lines)| {
-                    if lines.len() > 1000 {
-                        lines.drain(..lines.len() - 1000);
-                    }
-                });
+                let pane = self.logs.entry(service).or_default();
+                pane.lines.push((0, signal));
+                self.trim_logs();
+            }
+        }
+    }
+
+    /// Cap buffer size; pulled lines leave the FRONT (oldest), so any
+    /// pinned-off-top scroll offset shrinks with them. Viewer semantics:
+    /// pinned view shows the same content unless history is trimmed away.
+    fn trim_logs(&mut self) {
+        const MAX: usize = 2000;
+        for pane in self.logs.values_mut() {
+            if pane.lines.len() > MAX {
+                let dropped = pane.lines.len() - MAX;
+                pane.lines.drain(..dropped);
+                pane.scroll = pane.scroll.saturating_sub(dropped);
+                pane.has_more = true;
             }
         }
     }
@@ -223,6 +272,18 @@ async fn event_loop(
     net_rx: &mut mpsc::UnboundedReceiver<StreamEvent>,
 ) -> Result<(), TuiError> {
     while !model.quit {
+        if let Ok(size) = terminal.size() {
+            // logs pane rows: right half, borders + toast allowance
+            model.viewport = size.height.saturating_sub(5).max(1) as usize;
+        }
+
+        // default log load: a service pane opens with the medium tail
+        if let Some(Row::Service(row)) = model.rows().get(model.selected).cloned()
+            && !model.logs.get(&row.name).is_some_and(|p| p.loaded)
+        {
+            load_pane(model, client, &row.name, model.log_page, None).await;
+        }
+
         terminal.draw(|f| ui(f, model))?;
 
         if event::poll(std::time::Duration::from_millis(100))?
@@ -251,14 +312,52 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
         KeyCode::Up | KeyCode::Char('k') => model.selected = model.selected.saturating_sub(1),
         KeyCode::Char('L') => {
             if let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() {
-                match client.logs(&row.name, 100).await {
-                    Ok(Logs { lines }) => {
-                        model.logs.insert(
-                            row.name.clone(),
-                            lines.into_iter().map(|l| l.line).collect(),
-                        );
+                load_pane(model, client, &row.name, model.log_page, None).await;
+            }
+        }
+        KeyCode::PageUp => {
+            let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
+                return;
+            };
+            let (need_older, before) = {
+                let pane = model.logs.entry(row.name.clone()).or_default();
+                pane.follow = false;
+                pane.scroll += model.viewport.max(1);
+                (
+                    pane.has_more && pane.scroll >= pane.lines.len(),
+                    pane.lines.first().map(|(at, _)| *at),
+                )
+            };
+            if need_older && let Some(before) = before {
+                load_older(
+                    model,
+                    client,
+                    &row.name,
+                    model.log_page.max(1) as u64,
+                    before,
+                )
+                .await;
+            }
+        }
+        KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
+            let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
+                return;
+            };
+            let pane = model.logs.entry(row.name.clone()).or_default();
+            match key.code {
+                KeyCode::Home => {
+                    pane.follow = false;
+                    pane.scroll = 0;
+                }
+                KeyCode::End => {
+                    pane.follow = true;
+                    pane.scroll = 0;
+                }
+                _ => {
+                    pane.scroll -= model.viewport.max(1);
+                    if pane.scroll == 0 {
+                        pane.follow = true;
                     }
-                    Err(e) => model.message = Some(format!("logs: {e}")),
                 }
             }
         }
@@ -296,11 +395,13 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
                             exit,
                             if job.success { "ok" } else { "FAILED" }
                         );
-                        model
-                            .logs
-                            .entry(j.name.clone())
-                            .or_default()
-                            .extend(job.tail);
+                        let pane = model.logs.entry(j.name.clone()).or_default();
+                        let at = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64;
+                        pane.lines.extend(job.tail.into_iter().map(|l| (at, l)));
+                        pane.loaded = true;
                         model.message = Some(head);
                     }
                     Err(e) => model.message = Some(format!("run: {e}")),
@@ -405,19 +506,56 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
         left_main,
     );
 
-    let selected = model.services.get(model.selected).cloned();
-    let log_title = selected
+    let selected = model.rows().get(model.selected).cloned();
+    let service_name = match &selected {
+        Some(Row::Service(s)) => Some(s.name.clone()),
+        Some(Row::Job(j)) => Some(j.name.clone()),
+        None => None,
+    };
+    let log_title = service_name
         .as_ref()
-        .map(|s| format!("logs — {}", s.name))
+        .map(|n| format!("logs — {n}"))
         .unwrap_or_else(|| "logs".into());
-    let log_lines = selected
+    let (window, hint): (Vec<(u64, String)>, Option<String>) = service_name
         .as_ref()
-        .and_then(|s| model.logs.get(&s.name))
-        .cloned()
-        .unwrap_or_else(|| vec!["press L to load tail from the engine".to_string()]);
-    let log_text: Vec<Line> = log_lines.iter().map(|l| Line::from(l.clone())).collect();
+        .and_then(|n| model.logs.get(n))
+        .map(|pane| {
+            let lh = pane.lines.len();
+            if pane.follow {
+                let start = lh.saturating_sub(model.viewport);
+                (pane.lines[start..].to_vec(), None)
+            } else {
+                let start = pane.scroll.min(lh);
+                let end = (start + model.viewport).min(lh);
+                let more = if pane.has_more {
+                    "has older"
+                } else {
+                    "top of history"
+                };
+                (
+                    pane.lines[start..end].to_vec(),
+                    Some(format!("pinned ↑ {start}/{lh} · {more} · End to re-follow")),
+                )
+            }
+        })
+        .unwrap_or_else(|| {
+            (
+                vec![(
+                    0,
+                    service_name
+                        .map(|_| "loading…".to_string())
+                        .unwrap_or_else(|| "select a service".to_string()),
+                )],
+                None,
+            )
+        });
+    let log_text: Vec<Line> = window.iter().map(|(_, l)| Line::from(l.clone())).collect();
+    let title = match hint {
+        Some(h) => format!("{log_title}  [{h}]"),
+        None => log_title,
+    };
     f.render_widget(
-        Paragraph::new(log_text).block(Block::new().borders(Borders::ALL).title(log_title)),
+        Paragraph::new(log_text).block(Block::new().borders(Borders::ALL).title(title)),
         right_logs,
     );
 
@@ -467,4 +605,49 @@ fn teardown() -> Result<(), TuiError> {
     )?;
     disable_raw_mode()?;
     Ok(())
+}
+
+/// Put an engine page into the pane: an empty pane gets the latest page and
+/// follows the bottom; a non-empty pane prepends (same anchor rule as the
+/// lazy loader).
+async fn load_pane(
+    model: &mut TuiModel,
+    client: &mut Client,
+    name: &str,
+    limit: usize,
+    before: Option<u64>,
+) {
+    let Ok(Logs { lines, has_more }) = client.logs_page(name, Some(limit), before).await else {
+        model.message = Some(format!("logs {name}: fetch failed"));
+        return;
+    };
+    let pane = model.logs.entry(name.to_string()).or_default();
+    if pane.lines.is_empty() {
+        pane.lines = lines.into_iter().map(|r| (r.at, r.line)).collect();
+        pane.has_more = has_more;
+        pane.follow = true;
+        pane.scroll = 0;
+        pane.loaded = true;
+    } else {
+        let anchor = pane.scroll;
+        let mut merged: Vec<(u64, String)> = lines.into_iter().map(|r| (r.at, r.line)).collect();
+        let added = merged.len();
+        merged.append(&mut pane.lines);
+        pane.lines = merged;
+        pane.has_more = has_more;
+        pane.scroll = anchor + added;
+        pane.loaded = true;
+    }
+}
+
+/// Prepend one older page, keeping the viewport anchored on the lines the
+/// user was looking at.
+async fn load_older(
+    model: &mut TuiModel,
+    client: &mut Client,
+    name: &str,
+    limit: u64,
+    before: u64,
+) {
+    load_pane(model, client, name, limit as usize, Some(before)).await;
 }
