@@ -161,9 +161,13 @@ promoted — by evidence, not enthusiasm.
   group. This fixes concurrent's "dies on one crash" and shell script "child
   survives TERM" classes of bug.
 - Optional detached mode: `devforge serve` keeps running after the terminal
-  closes (same setsid trick), so an agent-connected MCP session keeps working
-  while the user's TUI is closed. State lives in sqlite, not in daemon
-  memory, so any number of clients observe consistently.
+  closes (same setsid trick — re-execs itself under `setsid` via `pre_exec`,
+  stdio → `.devforge/daemon.log`), so an agent-connected MCP session keeps
+  working while the user's TUI is closed. State lives in sqlite, not in daemon
+  memory, so any number of clients observe consistently. Watchdog idleness
+  proxy: a silent dev server means idle (they print per request), so
+  `lazy_idle_stop` stops `lazy` services whose stdout has been quiet for the
+  full window — checked on a 30s cadence.
 
 ### Service state machine
 

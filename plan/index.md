@@ -17,7 +17,11 @@ jobs) are committed and integration-tested; a daemon + TUI smoke test in a
 temp repo passes end to end. **M2** is in: full profile wiring (`after`
 reorder within the set, lazy-by-list, companion warnings), `compiling ⇄ up`
 from provider patterns, `npm_scripts` enumeration verb, and job staleness
-(`stale_when` globs vs stamp mtime, stamps on clean runs). One clarification
+(`stale_when` globs vs stamp mtime, stamps on clean runs). **M3** is in:
+watchdog (`[watchdog] lazy_idle_stop = "20m"` — stdout silence is the idle
+proxy, checked every 30s, stops idle `lazy` services) and detached daemon
+(`devforge serve` re-execs itself setsid with stdio → `.devforge/daemon.log`;
+the parent exits, plain `devforge` stays foreground). One clarification
 vs `spec.md`: the socket speaks the `Verb` JSON contract directly
 (newline-delimited); MCP tool framing will be layered over the same verbs,
 not replace them.
