@@ -82,6 +82,7 @@ impl Engine {
 
     /// Bind the socket and serve verbs until the process dies.
     pub async fn serve(self: Arc<Self>) -> Result<()> {
+        self.spawn_watchdog();
         let socket_path = self.socket_path().await;
         let listener = bind_socket(&socket_path).await?;
         info!(socket = %socket_path.display(), "IPC listening");
@@ -97,6 +98,61 @@ impl Engine {
                 }
             });
         }
+    }
+
+    /// Watchdog: `[watchdog] lazy_idle_stop = "20m"` — auto-stop `lazy`
+    /// services whose stdout has gone silent for that long (dev servers
+    /// print per request; silence is the idle proxy). Checked every 30s.
+    fn spawn_watchdog(self: &Arc<Self>) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = engine.watchdog_tick().await {
+                    warn!("watchdog tick: {e}");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+    }
+
+    /// One watchdog sweep: stop idle `lazy` services. Public for tests.
+    pub async fn watchdog_tick(&self) -> Result<()> {
+        let idle = self
+            .scenario
+            .read()
+            .await
+            .watchdog
+            .lazy_idle_stop
+            .as_deref()
+            .and_then(config::parse_duration);
+        let Some(idle) = idle else { return Ok(()) };
+
+        let lazy: Vec<String> = self
+            .scenario
+            .read()
+            .await
+            .services
+            .iter()
+            .filter(|(_, s)| s.lazy)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let now = now_ms();
+        for name in lazy {
+            let Some(state) = self.sup.live_state(&name).await else {
+                continue;
+            };
+            if state != ServiceState::Up {
+                continue;
+            }
+            let Some(last) = self.sup.last_log_ms(&name).await else {
+                continue;
+            };
+            if now.saturating_sub(last) >= idle.as_millis() as u64 {
+                info!(service = %name, idle = %idle.as_secs(), "watchdog: stopping idle lazy service");
+                self.sup.stop(&name).await?;
+            }
+        }
+        Ok(())
     }
 
     /// One client connection: newline-delimited JSON `Verb` in, `Reply` out.

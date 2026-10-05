@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -39,6 +40,9 @@ struct Live {
     run_id: i64,
     /// Exit status, `None` until the reaper thread publishes it.
     exit: watch::Receiver<Option<i32>>,
+    /// Last stdout line, ms epoch (spawn time if none yet) — feeds the
+    /// watchdog's idle timer.
+    last_log_ms: AtomicU64,
 }
 
 pub struct Supervisor {
@@ -225,6 +229,7 @@ impl Supervisor {
             pid,
             run_id,
             exit: exit_rx.clone(),
+            last_log_ms: AtomicU64::new(now_ms()),
         }));
         self.live
             .lock()
@@ -257,7 +262,9 @@ impl Supervisor {
         let events = self.events.clone();
         tokio::spawn(async move {
             while let Some(line) = rx.recv().await {
-                let _ = store.append_log(name.clone(), line.clone(), now_ms()).await;
+                let ts = now_ms();
+                let _ = store.append_log(name.clone(), line.clone(), ts).await;
+                live.lock().await.last_log_ms.store(ts, Ordering::Relaxed);
                 match line_match(&line, provider, ready_when.as_deref()) {
                     Some(Signal::Ready { pattern }) => {
                         let state = live.lock().await.state;
@@ -443,6 +450,12 @@ impl Supervisor {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         !self.live.lock().await.contains_key(name)
+    }
+
+    /// Last stdout-activity stamp for a live service (watchdog idle timer).
+    pub async fn last_log_ms(&self, name: &str) -> Option<u64> {
+        let live = self.live.lock().await.get(name).cloned()?;
+        Some(live.lock().await.last_log_ms.load(Ordering::Relaxed))
     }
 
     pub async fn stop_all(&self) -> Result<()> {

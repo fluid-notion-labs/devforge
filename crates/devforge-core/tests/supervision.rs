@@ -199,3 +199,58 @@ stale_when = ["src/**"]
     let Reply::Ok(v) = reply else { panic!() };
     assert_eq!(v["jobs"][0]["stale"], serde_json::json!(true));
 }
+
+#[tokio::test]
+async fn watchdog_stops_idle_lazy_service() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+[watchdog]
+lazy_idle_stop = "1s"
+
+[services.sleepy]
+provider = "exec"
+command = '''sh -c 'echo booted; sleep 60' '''
+ready_when = "booted"
+lazy = true
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+    let reply = engine
+        .dispatch(Verb::ServiceStart {
+            name: "sleepy".into(),
+            wait_for_ready: None,
+        })
+        .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    engine.watchdog_tick().await.unwrap(); // fresh — under the idle window
+    assert_eq!(live_state(&engine, "sleepy").await, Some("starting".into()));
+
+    // past the idle window with no new stdout → stop; poll until it lands
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        engine.watchdog_tick().await.unwrap();
+        if live_state(&engine, "sleepy").await.as_deref() != Some("up") {
+            break;
+        }
+    }
+    assert_eq!(live_state(&engine, "sleepy").await, Some("idle".into()));
+}
+
+/// ScenarioStatus view: service state as the reply serializes it.
+async fn live_state(engine: &Engine, name: &str) -> Option<String> {
+    let Reply::Ok(status) = engine.dispatch(Verb::ScenarioStatus).await else {
+        return None;
+    };
+    status["services"]
+        .as_array()?
+        .iter()
+        .find(|s| s["name"] == json!(name))
+        .and_then(|s| s["state"].as_str().map(String::from))
+}

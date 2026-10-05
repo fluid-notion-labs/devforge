@@ -16,6 +16,8 @@ pub struct Scenario {
     pub profiles: indexmap::IndexMap<String, Vec<String>>,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,6 +71,27 @@ fn default_mcp_enabled() -> bool {
     true
 }
 
+/// Optional demo watchdog: auto-stop lazy services gone silent.
+#[derive(Debug, Default, Deserialize)]
+pub struct WatchdogConfig {
+    /// e.g. `"20m"` — `20s`/`30m`/`2h`; idle = no stdout activity.
+    #[serde(default)]
+    pub lazy_idle_stop: Option<String>,
+}
+
+/// Tiny human duration parse: `<n>` (secs), `<n>s`, `<n>m`, `<n>h`.
+pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
+    let (digits, unit) = s.split_at(s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len()));
+    let n: u64 = digits.parse().ok()?;
+    let secs = match unit {
+        "" | "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(secs))
+}
+
 /// Load the scenario TOML from the repo root ( `.devforge/scenario.toml` then `dev-scenario.toml`).
 pub fn load(root: &Path) -> Result<Scenario> {
     for rel in [".devforge/scenario.toml", "dev-scenario.toml"] {
@@ -94,6 +117,7 @@ pub fn load(root: &Path) -> Result<Scenario> {
         jobs: Default::default(),
         profiles: Default::default(),
         mcp: Default::default(),
+        watchdog: Default::default(),
     })
 }
 /// Order a profile's services by their advisory `after` edges restricted to
