@@ -111,6 +111,7 @@ impl Supervisor {
         }
         let provider = ProviderKind::from_spec(spec);
         let cwd = self.root.join(spec.cwd.as_deref().unwrap_or(""));
+        provider.preflight(spec, &self.root)?; // fail fast, before any spawn
         let argv = provider.argv(spec, None).ok_or_else(|| EngineError::Ipc {
             message: format!("service `{name}` has neither `script` (npm) nor `command`"),
         })?;
@@ -244,7 +245,7 @@ impl Supervisor {
             live.clone(),
         );
         self.spawn_exit_watch(name.to_owned(), live.clone());
-        self.spawn_start_watch(name.to_owned(), live);
+        self.spawn_start_watch(name.to_owned(), live, self.timeout(spec));
         Ok(())
     }
 
@@ -380,14 +381,22 @@ impl Supervisor {
         });
     }
 
+    /// Readiness timeout: per-service `start_timeout` secs, else 30s
+    /// ([`START_TIMEOUT`]).
+    fn timeout(&self, spec: &ServiceSpec) -> Duration {
+        spec.start_timeout
+            .map(Duration::from_secs)
+            .unwrap_or(START_TIMEOUT)
+    }
+
     /// Cancel-watch: `starting` never reaching `up` fails after the timeout,
     /// with the process group killed.
-    fn spawn_start_watch(&self, name: String, live: Arc<Mutex<Live>>) {
+    fn spawn_start_watch(&self, name: String, live: Arc<Mutex<Live>>, timeout: Duration) {
         let store = self.store.clone();
         let events = self.events.clone();
         let live_map = self.live.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(START_TIMEOUT).await;
+            tokio::time::sleep(timeout).await;
             let (state, pid, run_id) = {
                 let l = live.lock().await;
                 (l.state, l.pid, l.run_id)

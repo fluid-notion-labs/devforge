@@ -45,6 +45,10 @@ pub struct ServiceSpec {
     pub lazy: bool,
     #[serde(default)]
     pub after: Vec<String>,
+    /// Seconds allowed from spawn to a readiness signal (default 30).
+    /// Wrangler/cargo workers often need more on their first build.
+    #[serde(default)]
+    pub start_timeout: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

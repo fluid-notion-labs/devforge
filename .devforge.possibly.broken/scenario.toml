@@ -1,0 +1,40 @@
+# devforge scenario for pview — draft, iterate with the CLI
+# web   = svelte/vite (client/web)      → 5173
+# worker= wrangler dev over rust shim   → 8787 (vite proxies /api to it)
+
+[scenario]
+name = "pview"
+
+[services.web]
+provider = "npm"
+script = "dev"
+cwd = "client/web"
+port = 5173
+
+[services.worker]
+provider = "npm"
+script = "dev"
+cwd = "deploy"
+port = 8787
+
+# jobs — run with: devforge-cli run <name>
+
+[jobs.setup]                     # node_modules etc. (the predev hook)
+cwd = "deploy"
+command = "node ../scripts/dev-setup.mjs"
+stale_when = ["package.json", "*/package.json", "scripts/**"]
+
+[jobs.db]                        # d1 migrations + seed locally
+cwd = "deploy"
+command = "node scripts/db-setup.mjs"
+stale_when = ["migrations/**", "seeds/**"]
+
+[jobs.integration]               # rust dev-server integration test
+cwd = "deploy"
+command = "cargo test --manifest-path ../rust/Cargo.toml -p pview-client --test dev_server -- --ignored --nocapture"
+stale_when = ["rust/crates/client/src/**", "rust/crates/core/src/**"]
+
+[profiles]
+all = ["worker", "web"]          # worker first; vite proxies /api to it
+webonly = ["web"]
+workeronly = ["worker"]

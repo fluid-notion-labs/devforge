@@ -243,6 +243,42 @@ lazy = true
     assert_eq!(live_state(&engine, "sleepy").await, Some("idle".into()));
 }
 
+#[tokio::test]
+async fn npm_preflight_refuses_missing_node_modules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+[services.web]
+provider = "npm"
+script = "dev"
+cwd = "web"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+
+    // cwd exists but has no package.json / node_modules → refuse with hint
+    std::fs::create_dir_all(tmp.path().join("web")).unwrap();
+    let reply = engine
+        .dispatch(Verb::ServiceStart {
+            name: "web".into(),
+            wait_for_ready: None,
+        })
+        .await;
+    let Reply::Err { message } = reply else {
+        panic!("expected preflight error, got {reply:?}");
+    };
+    assert!(message.contains("node_modules"), "{message}");
+    assert!(message.contains("npm install"), "{message}");
+    // no live entry: the service stayed in its pre-spawn state
+    assert_eq!(live_state(&engine, "web").await, Some("idle".into()));
+}
+
 /// ScenarioStatus view: service state as the reply serializes it.
 async fn live_state(engine: &Engine, name: &str) -> Option<String> {
     let Reply::Ok(status) = engine.dispatch(Verb::ScenarioStatus).await else {

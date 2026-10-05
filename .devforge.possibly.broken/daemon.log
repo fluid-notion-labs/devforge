@@ -1,0 +1,12 @@
+[2m2026-10-05T01:43:12.346772Z[0m [32m INFO[0m [2mdevforge_core::store[0m[2m:[0m store opened (WAL, migrations current) [3mpath[0m[2m=[0m/home/nick/projects/pview/.devforge/state.sqlite3
+[2m2026-10-05T01:43:12.346851Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m engine open [3mroot[0m[2m=[0m/home/nick/projects/pview [3mname[0m[2m=[0mpview
+devforge: IPC socket at /home/nick/projects/pview/.devforge/socket
+[2m2026-10-05T01:43:12.347345Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m IPC listening [3msocket[0m[2m=[0m/home/nick/projects/pview/.devforge/socket
+[2m2026-10-05T02:06:39.411876Z[0m [32m INFO[0m [2mdevforge_core::store[0m[2m:[0m store opened (WAL, migrations current) [3mpath[0m[2m=[0m/home/nick/projects/pview/.devforge/state.sqlite3
+[2m2026-10-05T02:06:39.412338Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m engine open [3mroot[0m[2m=[0m/home/nick/projects/pview [3mname[0m[2m=[0mpview
+devforge: IPC socket at /home/nick/projects/pview/.devforge/socket
+[2m2026-10-05T02:06:39.413294Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m IPC listening [3msocket[0m[2m=[0m/home/nick/projects/pview/.devforge/socket
+[2m2026-10-05T05:16:40.459699Z[0m [32m INFO[0m [2mdevforge_core::store[0m[2m:[0m store opened (WAL, migrations current) [3mpath[0m[2m=[0m/home/nick/projects/pview/.devforge/state.sqlite3
+[2m2026-10-05T05:16:40.460067Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m engine open [3mroot[0m[2m=[0m/home/nick/projects/pview [3mname[0m[2m=[0mpview
+devforge: IPC socket at /home/nick/projects/pview/.devforge/socket
+[2m2026-10-05T05:16:40.462125Z[0m [32m INFO[0m [2mdevforge_core::server[0m[2m:[0m IPC listening [3msocket[0m[2m=[0m/home/nick/projects/pview/.devforge/socket
