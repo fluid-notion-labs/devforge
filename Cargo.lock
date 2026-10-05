@@ -222,6 +222,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "devforge-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "devforge-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "devforge-core"
 version = "0.1.0"
 dependencies = [

@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{EngineError, Result};
 use crate::ipc::{Reply, StreamEvent, Verb};
+use serde_json::Value;
 
 /// ScenarioStatus reply shape.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -18,7 +19,7 @@ pub struct ScenarioStatus {
     pub profile: Option<String>,
     pub services: Vec<ServiceInfo>,
     #[serde(default)]
-    pub jobs: Vec<String>,
+    pub jobs: Vec<JobInfo>,
     #[serde(default)]
     pub profiles: Vec<String>,
 }
@@ -42,6 +43,14 @@ pub struct ServiceInfo {
 pub struct Logs {
     #[serde(default)]
     pub lines: Vec<crate::store::LogRow>,
+}
+
+/// Job row in ScenarioStatus (staleness badge + name for the jobs list).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct JobInfo {
+    pub name: String,
+    #[serde(default)]
+    pub stale: bool,
 }
 
 pub struct Client {
@@ -122,6 +131,45 @@ impl Client {
         }
     }
 
+    /// Start one service; with wait_for_ready, blocks until up/failed/timeout
+    /// (`{"state": ...}`), otherwise returns the pre-wait reply.
+    pub async fn start(&mut self, name: &str, wait_for_ready: Option<bool>) -> Result<Value> {
+        raw_ok(
+            self.call(&Verb::ServiceStart {
+                name: name.into(),
+                wait_for_ready,
+            })
+            .await,
+        )
+    }
+
+    /// Stop one service (`{"stopped": true}` or engine error).
+    pub async fn stop(&mut self, name: &str) -> Result<Value> {
+        raw_ok(self.call(&Verb::ServiceStop { name: name.into() }).await)
+    }
+
+    /// Restart one service.
+    pub async fn restart(&mut self, name: &str) -> Result<Value> {
+        raw_ok(self.call(&Verb::ServiceRestart { name: name.into() }).await)
+    }
+
+    /// Start a profile (None = default, non-lazy services).
+    pub async fn start_profile(&mut self, profile: Option<String>) -> Result<ProfileStart> {
+        let v = raw_ok(self.call(&Verb::ScenarioStart { profile }).await)?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// Reload the scenario TOML (engine keeps running state).
+    pub async fn reload_scenario(&mut self) -> Result<Value> {
+        raw_ok(self.call(&Verb::ScenarioReload).await)
+    }
+
+    /// Run a job to completion.
+    pub async fn run_job(&mut self, name: &str) -> Result<JobResult> {
+        let v = raw_ok(self.call(&Verb::JobRun { name: name.into() }).await)?;
+        Ok(serde_json::from_value(v)?)
+    }
+
     /// Open a second connection, subscribe, and push every StreamEvent into
     /// `tx` (drop the receiver to stop the task).
     pub async fn subscribe(socket: PathBuf, tx: mpsc::UnboundedSender<StreamEvent>) -> Result<()> {
@@ -154,4 +202,29 @@ impl Client {
             }
         }
     }
+}
+
+fn raw_ok(reply: Reply) -> Result<Value> {
+    match reply {
+        Reply::Ok(v) => Ok(v),
+        Reply::Err { message } => Err(EngineError::Ipc { message }),
+    }
+}
+
+/// ScenarioStart reply shape.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ProfileStart {
+    pub started: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// JobRun reply shape.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct JobResult {
+    pub exit_code: Option<i32>,
+    pub success: bool,
+    pub tail: Vec<String>,
 }

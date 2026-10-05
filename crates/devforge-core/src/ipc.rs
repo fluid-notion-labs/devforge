@@ -63,3 +63,47 @@ pub enum StreamEvent {
 }
 
 pub const DEFAULT_SOCKET_PATH: &str = ".devforge/socket";
+
+/// Spawn the engine sibling binary detached (`devforge serve`):
+/// re-exec under setsid, stdio → `<root>/.devforge/daemon.log`, parent
+/// returns with the child handle. Shared by the TUI and CLI on-demand boot.
+pub fn spawn_detached_daemon(root: &std::path::Path) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    // Engine binary lives next to us (same target dir / install prefix).
+    let engine = std::env::current_exe()?
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no parent dir"))?
+        .join("devforge-core");
+    if !engine.is_file() {
+        return Err(std::io::Error::other(format!(
+            "{} not found — install the daemon or run `devforge serve` by hand",
+            engine.display()
+        )));
+    }
+    let log = root.join(".devforge/daemon.log");
+    std::fs::create_dir_all(log.parent().expect("root has a parent"))?;
+    let logf = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)?;
+    let errf = logf.try_clone()?;
+    // `pre_exec` is unsafe because it runs between fork and exec: nothing here
+    // may allocate; libc::setsid just makes a syscall and returns its result.
+    unsafe {
+        Command::new(&engine)
+            .arg("serve")
+            .env("DEVFORGE_FOREGROUND", "1")
+            .stdout(Stdio::from(logf))
+            .stderr(Stdio::from(errf))
+            .stdin(Stdio::null())
+            .pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })
+            .spawn()
+    }
+}

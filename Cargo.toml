@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/devforge-core", "crates/devforge-tui"]
+members = ["crates/devforge-core", "crates/devforge-tui", "crates/devforge-cli"]
 # gpui is a future member (M4) — kept out so `cargo build` fetches no zed deps.
 exclude = ["crates/devforge-gpui"]
 

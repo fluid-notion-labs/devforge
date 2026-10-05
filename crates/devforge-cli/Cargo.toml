@@ -1,0 +1,11 @@
+[package]
+name = "devforge-cli"
+version = "0.1.0"
+edition = "2024"
+description = "One-shot IPC client: status/start/logs/jobs verbs (same contract as the TUI)"
+
+[dependencies]
+devforge-core = { path = "../devforge-core" }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
