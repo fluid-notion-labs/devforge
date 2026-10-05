@@ -299,6 +299,9 @@ fn discover(args: &[String]) -> anyhow::Result<()> {
                 cwd = c.cwd,
             )
         };
+        if !c.note.is_empty() {
+            block.push_str(&format!("# note: {}\n", c.note));
+        }
         if commented {
             block = block
                 .lines()
