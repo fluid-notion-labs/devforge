@@ -111,14 +111,17 @@ async fn start(client: &mut Client, args: &[String]) -> anyhow::Result<()> {
             show_warnings(&reply.warnings);
             show_errors(&reply.errors);
         }
-        Some(n) => match n.strip_prefix("profile:") {
-            Some(p) => {
-                let reply = client.start_profile(Some(p.to_string())).await?;
+        Some(n) => {
+            // `all`/profile names win over service names (they usually aren't
+            // services); explicit `profile:NAME` always forces a profile.
+            let profiles = client.status().await?.profiles;
+            if n == "all" || profiles.contains(&n) || n.starts_with("profile:") {
+                let p = n.strip_prefix("profile:").unwrap_or(&n).to_string();
+                let reply = client.start_profile(Some(p.clone())).await?;
                 println!("started profile {p} [{}]", reply.started.join(", "));
                 show_warnings(&reply.warnings);
                 show_errors(&reply.errors);
-            }
-            None => {
+            } else {
                 let v = client
                     .start(&n, wait_for_ready)
                     .await?
@@ -127,7 +130,7 @@ async fn start(client: &mut Client, args: &[String]) -> anyhow::Result<()> {
                     .unwrap_or_default();
                 println!("{n}: {v}");
             }
-        },
+        }
     }
     Ok(())
 }

@@ -266,7 +266,11 @@ impl Supervisor {
                 let ts = now_ms();
                 let _ = store.append_log(name.clone(), line.clone(), ts).await;
                 live.lock().await.last_log_ms.store(ts, Ordering::Relaxed);
-                match line_match(&line, provider, ready_when.as_deref()) {
+                // Patterns match on ANSI-stripped text (wrangler/vite slip
+                // color codes mid-token: "Ready on \x1b[32mhttp"); the raw
+                // line is what the sqlite log keeps.
+                let plain = strip_ansi(&line);
+                match line_match(&plain, provider, ready_when.as_deref()) {
                     Some(Signal::Ready { pattern }) => {
                         let state = live.lock().await.state;
                         if state == ServiceState::Starting {
@@ -609,6 +613,26 @@ async fn transition_v(
     let _ = events.send(StreamEvent::Transition(t));
 }
 
+/// Strip CSI/ANSI escape sequences: `ESC [ ... <letter>` (colors, cursor
+/// moves) so provider patterns can't be defeated by mid-token codes.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            // consume through the terminating letter
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +679,21 @@ mod tests {
         assert!(matches!(
             m(ProviderKind::Wrangler, "Watching for file changes...", None),
             Some(Signal::Compiling { .. })
+        ));
+    }
+
+    #[test]
+    fn ansi_does_not_hide_patterns() {
+        // wrangler v4 wraps its ready line in color codes mid-token
+        let colored =
+            "\u{1b}[32m[wrangler:info]\u{1b}[39m Ready on \u{1b}[32mhttp://0.0.0.0:8788\u{1b}[39m";
+        assert_eq!(
+            strip_ansi(colored),
+            "[wrangler:info] Ready on http://0.0.0.0:8788"
+        );
+        assert!(matches!(
+            m(ProviderKind::Wrangler, &strip_ansi(colored), None),
+            Some(Signal::Ready { .. })
         ));
     }
 
