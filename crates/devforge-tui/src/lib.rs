@@ -386,7 +386,7 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
                     pane.scroll = 0;
                 }
                 _ => {
-                    pane.scroll -= model.viewport.max(1);
+                    pane.scroll = pane.scroll.saturating_sub(model.viewport.max(1));
                     if pane.scroll == 0 {
                         pane.follow = true;
                     }
@@ -668,6 +668,21 @@ fn setup() -> Result<Terminal<CrosstermBackend<Stdout>>, TuiError> {
         EnableMouseCapture,
         EnableBracketedPaste
     )?;
+
+    // Panics otherwise leave the tty raw/alternate-screen frozen. Restore
+    // best-effort, then defer to the default hook (still prints + aborts).
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = crossterm::execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
+        default(info);
+    }));
+
     Ok(Terminal::new(CrosstermBackend::new(stdout))?)
 }
 
