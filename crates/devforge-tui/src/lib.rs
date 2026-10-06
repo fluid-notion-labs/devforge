@@ -354,9 +354,9 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             let (need_older, before) = {
                 let pane = model.logs.entry(row.name.clone()).or_default();
                 pane.follow = false;
-                pane.scroll += model.viewport.max(1);
+                pane.scroll = pane.scroll.saturating_sub(model.viewport.max(1));
                 (
-                    pane.has_more && pane.scroll >= pane.lines.len(),
+                    pane.has_more && pane.scroll == 0,
                     pane.lines.first().map(|(at, _)| *at),
                 )
             };
@@ -371,26 +371,42 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
                 .await;
             }
         }
-        KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
+        KeyCode::PageDown => {
             let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
                 return;
             };
             let pane = model.logs.entry(row.name.clone()).or_default();
-            match key.code {
-                KeyCode::Home => {
-                    pane.follow = false;
-                    pane.scroll = 0;
+            pane.scroll += model.viewport.max(1);
+            let len = pane.lines.len();
+            if pane.has_more && pane.scroll >= len {
+                // keep at least the boundary line pinned so the anchor for
+                // the next lazy page stays visible; snap once loaded.
+                pane.scroll = len.saturating_sub(1);
+                if let Some(before) = pane.lines.first().map(|(at, _)| *at) {
+                    load_older(
+                        model,
+                        client,
+                        &row.name,
+                        model.log_page.max(1) as u64,
+                        before,
+                    )
+                    .await;
                 }
-                KeyCode::End => {
-                    pane.follow = true;
-                    pane.scroll = 0;
-                }
-                _ => {
-                    pane.scroll = pane.scroll.saturating_sub(model.viewport.max(1));
-                    if pane.scroll == 0 {
-                        pane.follow = true;
-                    }
-                }
+            } else if pane.scroll >= len {
+                pane.scroll = len.saturating_sub(1);
+            }
+        }
+        KeyCode::Home | KeyCode::End => {
+            let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
+                return;
+            };
+            let pane = model.logs.entry(row.name.clone()).or_default();
+            if key.code == KeyCode::End {
+                pane.follow = true;
+                pane.scroll = 0;
+            } else {
+                pane.follow = false;
+                pane.scroll = 0;
             }
         }
         key @ (KeyCode::Char('s') | KeyCode::Char('x') | KeyCode::Char('r')) => {
