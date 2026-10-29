@@ -326,7 +326,7 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if model.focus == Focus::Logs {
-                if let Some((name, before)) = scroll_logs(model, 1) {
+                if let Some((name, before)) = scroll_logs(model, 1, 1) {
                     load_older(model, client, &name, model.log_page.max(1) as u64, before).await;
                 }
             } else {
@@ -335,11 +335,26 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
         }
         KeyCode::Up | KeyCode::Char('k') => {
             if model.focus == Focus::Logs {
-                if let Some((name, before)) = scroll_logs(model, -1) {
+                if let Some((name, before)) = scroll_logs(model, -1, 1) {
                     load_older(model, client, &name, model.log_page.max(1) as u64, before).await;
                 }
             } else {
                 model.selected = model.selected.saturating_sub(1)
+            }
+        }
+        KeyCode::Char('f') => {
+            if let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() {
+                let pane = model.logs.entry(row.name.clone()).or_default();
+                if pane.follow {
+                    // pin the bottom viewport where follow was pointing
+                    pane.follow = false;
+                    pane.scroll = pane.lines.len().saturating_sub(model.viewport.max(1));
+                    model.message = Some("unfollow (f or End to re-follow)".into());
+                } else {
+                    pane.follow = true;
+                    pane.scroll = 0;
+                    model.message = Some("follow".into());
+                }
             }
         }
         KeyCode::Char('L') => {
@@ -348,53 +363,12 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             }
         }
         KeyCode::PageUp => {
-            let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
-                return;
-            };
-            let (need_older, before) = {
-                let pane = model.logs.entry(row.name.clone()).or_default();
-                pane.follow = false;
-                pane.scroll = pane.scroll.saturating_sub(model.viewport.max(1));
-                (
-                    pane.has_more && pane.scroll == 0,
-                    pane.lines.first().map(|(at, _)| *at),
-                )
-            };
-            if need_older && let Some(before) = before {
-                load_older(
-                    model,
-                    client,
-                    &row.name,
-                    model.log_page.max(1) as u64,
-                    before,
-                )
-                .await;
+            if let Some((name, before)) = scroll_logs(model, -1, model.viewport.max(1)) {
+                load_older(model, client, &name, model.log_page.max(1) as u64, before).await;
             }
         }
         KeyCode::PageDown => {
-            let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
-                return;
-            };
-            let pane = model.logs.entry(row.name.clone()).or_default();
-            pane.scroll += model.viewport.max(1);
-            let len = pane.lines.len();
-            if pane.has_more && pane.scroll >= len {
-                // keep at least the boundary line pinned so the anchor for
-                // the next lazy page stays visible; snap once loaded.
-                pane.scroll = len.saturating_sub(1);
-                if let Some(before) = pane.lines.first().map(|(at, _)| *at) {
-                    load_older(
-                        model,
-                        client,
-                        &row.name,
-                        model.log_page.max(1) as u64,
-                        before,
-                    )
-                    .await;
-                }
-            } else if pane.scroll >= len {
-                pane.scroll = len.saturating_sub(1);
-            }
+            scroll_logs(model, 1, model.viewport.max(1));
         }
         KeyCode::Home | KeyCode::End => {
             let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
@@ -501,30 +475,39 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
     }
 }
 
-/// Nudge the focused service's log pane one line (`dir: ±1`-scale). Returns
-/// the paging input when scroll-up walked against the loaded top and older
-/// rows exist in the engine.
-fn scroll_logs(model: &mut TuiModel, dir: isize) -> Option<(String, u64)> {
+/// Scroll the focused service's log pane (`dir: +1` down, `-1` up, by `n`
+/// lines). One model throughout: `scroll` is a scrollTop (lines pinned off
+/// the TOP of the buffer; the render window is `lines[scroll..scroll+V]`)
+/// and `follow` means the window sits at the buffer bottom. Scrolling up
+/// from follow pins the bottom viewport first; down from follow is a no-op
+/// (nothing below the buffer). Returns the paging input when the pinned
+/// view reached the top of loaded history and older rows exist in the
+/// engine (older pages PREPEND, so paging is only ever needed at the top).
+fn scroll_logs(model: &mut TuiModel, dir: isize, n: usize) -> Option<(String, u64)> {
     let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
         return None;
     };
-    let up = dir > 0;
+    let down = dir > 0;
     let (need_older, before) = {
         let pane = model.logs.entry(row.name.clone()).or_default();
-        let len = pane.lines.len();
-        if up {
+        if down && pane.follow {
+            return None; // already showing the bottom of the buffer
+        }
+        if pane.follow {
+            // pin where follow was pointing, then move from there
             pane.follow = false;
-            pane.scroll += 1;
+            pane.scroll = pane.lines.len().saturating_sub(model.viewport.max(1));
+        }
+        let max = pane.lines.len().saturating_sub(model.viewport.max(1));
+        if down {
+            pane.scroll = (pane.scroll + n).min(max);
+            (false, None)
+        } else {
+            pane.scroll = pane.scroll.saturating_sub(n);
             (
-                pane.has_more && pane.scroll >= pane.lines.len(),
+                pane.has_more && pane.scroll == 0,
                 pane.lines.first().map(|(at, _)| *at),
             )
-        } else {
-            pane.scroll = pane.scroll.saturating_sub(1).min(len);
-            if pane.scroll == 0 {
-                pane.follow = true;
-            }
-            (false, None)
         }
     };
     if need_older {
@@ -624,7 +607,9 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
                 };
                 (
                     pane.lines[start..end].to_vec(),
-                    Some(format!("pinned ↑ {start}/{lh} · {more} · End to re-follow")),
+                    Some(format!(
+                        "pinned ↑ {start}-{end}/{lh} · {more} · End re-follows"
+                    )),
                 )
             }
         })
@@ -665,7 +650,7 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
     }
 
     let bar = Paragraph::new(format!(
-        " profile: {} | next: {}  (Tab focus, q quit, j/k scroll/select, s/x/r, L logs, p profile, a start, u run)",
+        " profile: {} | next: {}  (Tab focus, j/k scroll/select, PgUp/PgDn f follow, s/x/r, L logs, u run, p profile, a start, ? help, q quit)",
         model.profile,
         model.queued_profile.as_deref().unwrap_or("default")
     ));
