@@ -51,12 +51,7 @@ async fn run(client: &mut Client, args: &[String]) -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("status") | None => status(client).await,
         Some("start") => start(client, args).await,
-        Some("stop") => {
-            named(client, args, "stop", |name| Verb::ServiceStop {
-                name: name.to_string(),
-            })
-            .await
-        }
+        Some("stop") => stop(client, args).await,
         Some("restart") => {
             named(client, args, "restart", |name| Verb::ServiceRestart {
                 name: name.to_string(),
@@ -77,6 +72,22 @@ async fn run(client: &mut Client, args: &[String]) -> anyhow::Result<()> {
             "unknown command `{other}`\n\nusage: devforge-cli [status|start|stop|restart|logs|jobs|run|scripts|discover]"
         ),
     }
+}
+
+/// `stop` (bare) or `stop all|profile:NAME` stops the whole scenario
+/// (`ScenarioStop`); anything else names a single service.
+async fn stop(client: &mut Client, args: &[String]) -> anyhow::Result<()> {
+    let arg = args.get(1).map(String::as_str);
+    if arg.is_none() || arg == Some("all") || arg.is_some_and(|n| n.starts_with("profile:")) {
+        ok(client, Verb::ScenarioStop).await?;
+        println!("stopped everything");
+    } else {
+        named(client, args, "stop", |name| Verb::ServiceStop {
+            name: name.to_string(),
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 async fn status(client: &mut Client) -> anyhow::Result<()> {
@@ -267,7 +278,7 @@ fn discover(args: &[String]) -> anyhow::Result<()> {
 
     if candidates.is_empty() {
         anyhow::bail!(
-            "nothing discovered under {} — package.json / wrangler.jsonc / Cargo.toml not found (depth 2)",
+            "nothing discovered under {} — package.json / wrangler.jsonc / Cargo.toml not found (depth 3)",
             root.display()
         );
     }
@@ -354,9 +365,10 @@ fn scan(root: &Path) -> Vec<Candidate> {
     found.into_values().collect()
 }
 
-/// Depth 2: root + one subdir level.
+/// Depth 3: root + two subdir levels (covers the vite+wrangler split,
+/// e.g. pview/client/web sits at depth 3).
 fn scan_dir(dir: &Path, rel: &Path, found: &mut BTreeMap<String, Candidate>, level: usize) {
-    if level > 2 || dir.file_name().is_some_and(|n| n == "node_modules") {
+    if level > 3 || dir.file_name().is_some_and(|n| n == "node_modules") {
         return;
     }
 
