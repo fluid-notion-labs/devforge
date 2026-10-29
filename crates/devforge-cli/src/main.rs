@@ -426,9 +426,21 @@ fn scan_dir(dir: &Path, rel: &Path, found: &mut BTreeMap<String, Candidate>, lev
         });
     }
 
-    // Recurse into plain directories.
+    // Recurse into plain, non-noise directories: no dotted dirs (.jj, .git),
+    // no build/vendor trees, and never THROUGH a symlink (a linked-in tree —
+    // nested checkout or vendored copy — is not this repo's service).
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.')
+                || matches!(name.as_ref(), "node_modules" | "target" | "vendor" | "dist")
+            {
+                continue;
+            }
+            if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
+                continue;
+            }
             let sub = entry.path();
             if sub.is_dir() {
                 scan_dir(&sub, &rel.join(entry.file_name()), found, level + 1);
