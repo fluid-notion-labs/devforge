@@ -14,9 +14,9 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use tokio::sync::mpsc;
 
@@ -85,6 +85,8 @@ pub struct TuiModel {
     pub viewport: usize,
     /// How wide of a page the lazy backward loader fetches.
     pub log_page: usize,
+    /// Active modal overlay, if any; eats all keys except its own.
+    pub overlay: Option<Overlay>,
 }
 
 #[derive(Clone)]
@@ -114,6 +116,34 @@ pub enum Focus {
     Logs,
 }
 
+/// Modal overlays drawn last; every overlay closes with Esc (plan/ui.md §2).
+#[derive(Clone)]
+pub enum Overlay {
+    Help,
+    /// `s`/`x`/`r` confirm via modal instead of firing.
+    Confirm {
+        action: ConfirmAction,
+        target: String,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub enum ConfirmAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ConfirmAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+}
+
 impl Default for TuiModel {
     fn default() -> Self {
         Self {
@@ -130,6 +160,7 @@ impl Default for TuiModel {
             focus: Focus::Services,
             viewport: 20,
             log_page: 200,
+            overlay: None,
         }
     }
 }
@@ -311,6 +342,31 @@ async fn event_loop(
 }
 
 async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::event::KeyEvent) {
+    // An open overlay eats all keys except its own; Esc always closes.
+    if model.overlay.is_some() {
+        match key.code {
+            KeyCode::Esc => model.overlay = None,
+            KeyCode::Char('y' | 'Y') | KeyCode::Enter
+                if matches!(model.overlay, Some(Overlay::Confirm { .. })) =>
+            {
+                if let Some(Overlay::Confirm { action, target }) = model.overlay.take() {
+                    run_service_action(model, client, action, target).await;
+                }
+            }
+            KeyCode::Char('n' | 'N') if matches!(model.overlay, Some(Overlay::Confirm { .. })) => {
+                model.overlay = None;
+            }
+            KeyCode::Char('?') if matches!(model.overlay, Some(Overlay::Help)) => {
+                model.overlay = None;
+            }
+            KeyCode::Char('q' | 'c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                model.quit = true;
+            }
+            _ => {}
+        }
+        return;
+    }
+
     match key.code {
         KeyCode::Char('q' | 'c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             model.quit = true
@@ -387,22 +443,19 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             let Some(Row::Service(row)) = model.rows().get(model.selected).cloned() else {
                 return;
             };
-            let name = row.name.clone();
-            let verb = if key == KeyCode::Char('s') {
-                Verb::ServiceStart {
-                    name,
-                    wait_for_ready: None,
-                }
+            let action = if key == KeyCode::Char('s') {
+                ConfirmAction::Start
             } else if key == KeyCode::Char('x') {
-                Verb::ServiceStop { name }
+                ConfirmAction::Stop
             } else {
-                Verb::ServiceRestart { name }
+                ConfirmAction::Restart
             };
-            match client.call(&verb).await {
-                Reply::Ok(_) => model.message = None,
-                Reply::Err { message } => model.message = Some(message),
-            }
+            model.overlay = Some(Overlay::Confirm {
+                action,
+                target: row.name,
+            });
         }
+        KeyCode::Char('?') => model.overlay = Some(Overlay::Help),
         KeyCode::Char('u') => {
             if let Some(Row::Job(j)) = model.rows().get(model.selected).cloned() {
                 match client.run_job(&j.name).await {
@@ -472,6 +525,27 @@ async fn handle_key(model: &mut TuiModel, client: &mut Client, key: crossterm::e
             }
         }
         _ => {}
+    }
+}
+
+/// Fire a confirmed service verb; reply errors become the toast message.
+async fn run_service_action(
+    model: &mut TuiModel,
+    client: &mut Client,
+    action: ConfirmAction,
+    name: String,
+) {
+    let verb = match action {
+        ConfirmAction::Start => Verb::ServiceStart {
+            name,
+            wait_for_ready: None,
+        },
+        ConfirmAction::Stop => Verb::ServiceStop { name },
+        ConfirmAction::Restart => Verb::ServiceRestart { name },
+    };
+    match client.call(&verb).await {
+        Reply::Ok(_) => model.message = None,
+        Reply::Err { message } => model.message = Some(message),
     }
 }
 
@@ -655,6 +729,88 @@ fn ui(f: &mut ratatui::Frame, model: &TuiModel) {
         model.queued_profile.as_deref().unwrap_or("default")
     ));
     f.render_widget(bar, _bar);
+
+    // Overlays draw last, centered, over a cleared patch.
+    match &model.overlay {
+        Some(Overlay::Help) => draw_help(f),
+        Some(Overlay::Confirm { action, target }) => draw_confirm(f, *action, target),
+        None => {}
+    }
+}
+
+/// A centered patch of the given size, clamped to the frame.
+fn centered(f: &ratatui::Frame, width: u16, height: u16) -> Rect {
+    let area = f.area();
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width: width.min(area.width),
+        height: height.min(area.height),
+    }
+}
+
+/// Key map per plan/ui.md §3.3; keys in yellow, descriptions muted.
+fn draw_help(f: &mut ratatui::Frame) {
+    let rows: &[(&str, &str)] = &[
+        ("j/k / arrows", "select service"),
+        ("tab", "focus services / logs"),
+        ("j/k (logs)", "scroll log line-wise"),
+        ("PgUp/PgDn", "page log; Home top; End re-follow"),
+        ("f", "follow / unfollow log tail"),
+        ("s / x / r", "start / stop / restart (confirm)"),
+        ("u", "run selected job"),
+        ("L", "re-tail selected service's log"),
+        ("p / P", "cycle profile (queued for next start)"),
+        ("a", "start scenario (queued profile)"),
+        ("?", "help"),
+        ("q / Ctrl-c", "quit"),
+    ];
+    let width = rows
+        .iter()
+        .map(|(k, d)| k.len() + d.len() + 6)
+        .max()
+        .unwrap_or(40) as u16;
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|(k, d)| {
+            Line::from(vec![
+                Span::styled(format!("  {k:<16}"), Style::default().fg(Color::Yellow)),
+                Span::styled(*d, Style::default().fg(Color::DarkGray)),
+            ])
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .title("help")
+                .border_style(Style::default().fg(Color::Cyan)),
+        ),
+        centered(f, width.max(24), rows.len() as u16 + 2),
+    );
+}
+
+/// Confirm modal for s/x/r (plan/ui.md §2); y/Enter fires, n/Esc cancels.
+fn draw_confirm(f: &mut ratatui::Frame, action: ConfirmAction, target: &str) {
+    let lines = vec![
+        Line::from(format!("  {} {target}?", action.label())),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  y/Enter", Style::default().fg(Color::Yellow)),
+            Span::styled(" confirm · ", Style::default().fg(Color::DarkGray)),
+            Span::styled("n/Esc", Style::default().fg(Color::Yellow)),
+            Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
+        ]),
+    ];
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .title("confirm")
+                .border_style(Style::default().fg(Color::Yellow)),
+        ),
+        centered(f, 40, 5),
+    );
 }
 
 fn dot_color(state: ServiceState) -> Color {
