@@ -12,10 +12,11 @@ use tracing::{info, warn};
 
 use crate::config::{self, Scenario, after_order};
 use crate::error::{EngineError, Result};
-use crate::ipc::{DEFAULT_SOCKET_PATH, Reply, Verb};
-use crate::state::ServiceState;
+use crate::ipc::{DEFAULT_SOCKET_PATH, Reply, StreamEvent, Verb};
+use crate::state::{ServiceState, Transition, TransitionCause};
 use crate::store::Store;
-use crate::supervisor::{Supervisor, now_ms};
+use crate::supervisor::{START_TIMEOUT, Supervisor, now_ms};
+use std::time::Duration;
 
 /// The engine: scenario config + sqlite store + supervisor, shared by all
 /// IPC connections.
@@ -86,6 +87,9 @@ impl Engine {
         let socket_path = self.socket_path().await;
         let listener = bind_socket(&socket_path).await?;
         info!(socket = %socket_path.display(), "IPC listening");
+        // The bind proved no other daemon owns this root — safe to reconcile
+        // the previous daemon's leftovers now.
+        self.reconcile_boot().await?;
 
         loop {
             let (stream, _addr) = listener.accept().await.map_err(|e| EngineError::Ipc {
@@ -309,16 +313,37 @@ impl Engine {
         if wait_for_ready != Some(true) {
             return Ok(json!({ "started": spawned, "state": state }));
         }
-        // Block until up/failed (the cancel-watch enforces the same timeout).
-        for _ in 0..300 {
-            if let Some(state) = self.sup.live_state(name).await
-                && matches!(state, ServiceState::Up | ServiceState::Failed)
-            {
-                return Ok(json!({ "state": state }));
+        // Block until up/failed. The cancel-watch finalizes at the
+        // per-service start_timeout, and the exit watch on any early exit —
+        // both record the terminal state row *before* removing the live
+        // entry, so entry disappearance means the row is already final.
+        // The deadline is a backstop, not the contract.
+        let timeout = spec
+            .start_timeout
+            .map(Duration::from_secs)
+            .unwrap_or(START_TIMEOUT);
+        let deadline = tokio::time::Instant::now() + timeout + Duration::from_secs(2);
+        loop {
+            match self.sup.live_state(name).await {
+                Some(ServiceState::Up) => return Ok(json!({ "state": "up" })),
+                Some(ServiceState::Failed) => return Ok(json!({ "state": "failed" })),
+                Some(_) => {}
+                None => {
+                    // Finalized and reaped while we waited.
+                    let rows = self.store.current_state().await?;
+                    let state = rows
+                        .iter()
+                        .find(|r| r.service == name)
+                        .map(|r| r.state)
+                        .unwrap_or(ServiceState::Idle);
+                    return Ok(json!({ "state": state }));
+                }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(json!({ "state": "timeout" }));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Ok(json!({ "state": "timeout" }))
     }
 
     /// Enumerate the scripts object of the service's `package.json`
@@ -500,6 +525,42 @@ impl Engine {
 
     async fn known_service(&self, name: &str) -> bool {
         self.scenario.read().await.services.contains_key(name)
+    }
+
+    /// Crash recovery (spec acceptance: kill -9 the daemon — the next start
+    /// recovers state from sqlite without orphan PTYs). Sweeps orphans a dead
+    /// daemon left behind (children that ignored the PTY hangup are still
+    /// session leaders), closes run rows it never reaped, and settles stale
+    /// state rows to `idle` with a recorded `daemon_restart` transition.
+    pub async fn reconcile_boot(&self) -> Result<()> {
+        for pid in self.store.open_run_pids().await? {
+            // Kill only pids that still lead the process group our pty gave
+            // them; a recycled pid will not match, so the sweep cannot hit
+            // unrelated processes.
+            if pid > 0 && unsafe { libc::getpgid(pid) } == pid {
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                info!(pid, "killed orphaned run from a previous daemon");
+            }
+        }
+        let now = now_ms();
+        for row in self.store.current_state().await? {
+            if row.state != ServiceState::Idle {
+                let t = Transition {
+                    service: row.service.clone(),
+                    from: row.state,
+                    to: ServiceState::Idle,
+                    cause: TransitionCause::DaemonRestart,
+                    at_unix_ms: now,
+                };
+                self.store.record_transition(&t).await?;
+                let _ = self.events.send(StreamEvent::Transition(t));
+            }
+        }
+        let closed = self.store.close_open_runs(now).await?;
+        if closed > 0 {
+            info!(closed, "closed run rows left open by a previous daemon");
+        }
+        Ok(())
     }
 
     /// ScenarioStatus payload: config merged with store state (unknown → Idle).

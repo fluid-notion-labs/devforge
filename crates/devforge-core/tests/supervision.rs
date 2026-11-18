@@ -2,6 +2,7 @@
 
 use devforge_core::ipc::{Reply, Verb};
 use devforge_core::server::Engine;
+use devforge_core::state::ServiceState;
 use serde_json::json;
 
 #[tokio::test]
@@ -278,6 +279,260 @@ cwd = "web"
     assert!(message.contains("npm install"), "{message}");
     // no live entry: the service stayed in its pre-spawn state
     assert_eq!(live_state(&engine, "web").await, Some("idle".into()));
+}
+
+#[tokio::test]
+async fn crash_after_ready_line_is_failed_never_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+
+[services.crasher]
+provider = "exec"
+command = "sh -c 'echo boot; exit 5'"
+ready_when = "boot"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+
+    // The old bug: the ready line raced the exit watch and could land `up`
+    // after the crash row, leaving a dead service permanently `up`.
+    for _ in 0..10 {
+        let t0 = std::time::Instant::now();
+        let reply = engine
+            .dispatch(Verb::ServiceStart {
+                name: "crasher".into(),
+                wait_for_ready: Some(true),
+            })
+            .await;
+        let Reply::Ok(state) = reply else {
+            panic!("start failed: {reply:?}");
+        };
+        assert_eq!(state["state"], json!("failed"), "{state}");
+        // fast failure: no full-cap blocking wait either
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{state}");
+        assert_eq!(live_state(&engine, "crasher").await, Some("failed".into()));
+    }
+}
+
+#[tokio::test]
+async fn wait_for_ready_honors_start_timeout_not_a_fixed_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+
+[services.late]
+provider = "exec"
+command = "sh -c 'sleep 3; echo ready; while true; do sleep 1; done'"
+ready_when = "ready"
+start_timeout = 8
+
+[services.never]
+provider = "exec"
+command = "sleep 30"
+start_timeout = 2
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+
+    // slower than the old hard-coded 30s would have needed to prove, but the
+    // point is the loop keys on the per-service timeout: up at ~3s.
+    let t0 = std::time::Instant::now();
+    let reply = engine
+        .dispatch(Verb::ServiceStart {
+            name: "late".into(),
+            wait_for_ready: Some(true),
+        })
+        .await;
+    let Reply::Ok(state) = reply else {
+        panic!("start failed: {reply:?}")
+    };
+    assert_eq!(state["state"], json!("up"), "{state}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(7));
+    engine
+        .dispatch(Verb::ServiceStop {
+            name: "late".into(),
+        })
+        .await;
+
+    // never-ready at start_timeout=2: failed promptly, not a 30s "timeout".
+    let t0 = std::time::Instant::now();
+    let reply = engine
+        .dispatch(Verb::ServiceStart {
+            name: "never".into(),
+            wait_for_ready: Some(true),
+        })
+        .await;
+    let Reply::Ok(state) = reply else {
+        panic!("start failed: {reply:?}")
+    };
+    assert_eq!(state["state"], json!("failed"), "{state}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{state}");
+}
+
+#[tokio::test]
+async fn concurrent_double_start_spawns_one_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+
+[services.sleeper]
+provider = "exec"
+command = "sleep 60"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+
+    // Two starts racing: exactly one may spawn (the second sees the claim).
+    let (a, b) = tokio::join!(
+        engine.dispatch(Verb::ServiceStart {
+            name: "sleeper".into(),
+            wait_for_ready: None,
+        }),
+        engine.dispatch(Verb::ServiceStart {
+            name: "sleeper".into(),
+            wait_for_ready: None,
+        })
+    );
+    let (Reply::Ok(a), Reply::Ok(b)) = (&a, &b) else {
+        panic!("starts failed: {a:?} {b:?}")
+    };
+    let spawns = [a["started"].as_bool(), b["started"].as_bool()]
+        .iter()
+        .filter(|s| **s == Some(true))
+        .count();
+    assert_eq!(spawns, 1, "exactly one start may spawn: {a} {b}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // end-result check: exactly one child process in the root, not two
+    assert_eq!(count_procs_in(tmp.path()), 1, "double-spawned children");
+
+    // one stop suffices and leaves no orphan second child behind
+    engine
+        .dispatch(Verb::ServiceStop {
+            name: "sleeper".into(),
+        })
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(live_state(&engine, "sleeper").await, Some("idle".into()));
+    assert_eq!(
+        count_procs_in(tmp.path()),
+        0,
+        "orphan child survived the stop"
+    );
+}
+
+/// Processes whose cwd is `dir` — counts spawned children end-to-end.
+fn count_procs_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+        })
+        .filter(|e| {
+            let p = format!("/proc/{}/cwd", e.file_name().to_str().unwrap());
+            std::fs::read_link(p).is_ok_and(|l| l == dir)
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn daemon_restart_reconciles_stale_state_and_open_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+
+[services.sleeper]
+provider = "exec"
+command = "sh -c 'echo boot; sleep 60'"
+ready_when = "boot"
+"#,
+    )
+    .unwrap();
+
+    // Simulate a daemon that died mid-run: plant the rows a kill -9 leaves
+    // behind — a `up` state row and a never-ended run row. The run's pid is
+    // 0 (not a real group leader), so the orphan sweep must skip it.
+    {
+        use devforge_core::state::{Transition, TransitionCause};
+        use devforge_core::store::Store;
+        let store = Store::open(&dev.join("state.sqlite3")).await.unwrap();
+        store
+            .record_transition(&Transition {
+                service: "sleeper".into(),
+                from: ServiceState::Idle,
+                to: ServiceState::Up,
+                cause: TransitionCause::UserRequest,
+                at_unix_ms: 0,
+            })
+            .await
+            .unwrap();
+        store
+            .record_run_start(
+                "sleeper".into(),
+                None,
+                Some(0),
+                String::new(),
+                String::new(),
+                0,
+            )
+            .await
+            .unwrap();
+    }
+
+    // Next daemon boot reconciles: no ghost `up`, no open runs.
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+    engine.reconcile_boot().await.unwrap();
+    assert_eq!(live_state(&engine, "sleeper").await, Some("idle".into()));
+
+    // the run row the dead daemon never reaped is closed now
+    let pids = engine.store.open_run_pids().await.unwrap();
+    assert!(pids.is_empty(), "{pids:?}");
+    let rows = engine.store.current_state().await.unwrap();
+    assert!(
+        rows.iter().all(|r| r.state == ServiceState::Idle),
+        "{rows:?}"
+    );
+
+    // and a fresh start works over the reconciled rows
+    let reply = engine
+        .dispatch(Verb::ServiceStart {
+            name: "sleeper".into(),
+            wait_for_ready: Some(true),
+        })
+        .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    engine
+        .dispatch(Verb::ServiceStop {
+            name: "sleeper".into(),
+        })
+        .await;
 }
 
 /// ScenarioStatus view: service state as the reply serializes it.

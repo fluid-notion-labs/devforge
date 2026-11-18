@@ -3,7 +3,7 @@
 //! caps: no plugin ABI — the supervisor only knows argv + patterns.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -33,9 +33,23 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Everything `spawn()` needs from the spec, resolved once in `start()`.
+struct SpawnPlan {
+    provider: ProviderKind,
+    argv: Vec<String>,
+    cwd: PathBuf,
+    ready_when: Option<String>,
+    timeout: Duration,
+}
+
 /// One live child: state + accounting for stop/exit handling.
 struct Live {
     state: ServiceState,
+    /// Terminal-finalization gate: once the exit watch or the start-watch
+    /// timeout claims the run, no other task may transition it again — the
+    /// late PTY line that used to resurrect a crashed service as `up` hits
+    /// this flag and is dropped.
+    finalized: bool,
     pid: i32,
     run_id: i64,
     /// Exit status, `None` until the reaper thread publishes it.
@@ -101,20 +115,41 @@ impl Supervisor {
 
     /// Start `name`; `Ok(false)` = already running (idempotent start).
     pub async fn start(&self, name: &str, spec: &ServiceSpec) -> Result<bool> {
-        if let Some(state) = self.live_state(name).await
-            && matches!(
-                state,
-                ServiceState::Starting | ServiceState::Up | ServiceState::Compiling
-            )
-        {
-            return Ok(false);
-        }
         let provider = ProviderKind::from_spec(spec);
         let cwd = self.root.join(spec.cwd.as_deref().unwrap_or(""));
         provider.preflight(spec, &self.root)?; // fail fast, before any spawn
         let argv = provider.argv(spec, None).ok_or_else(|| EngineError::Ipc {
             message: format!("service `{name}` has neither `script` (npm) nor `command`"),
         })?;
+        let plan = SpawnPlan {
+            provider,
+            argv,
+            cwd,
+            ready_when: spec.ready_when.clone(),
+            timeout: self.timeout(spec),
+        };
+
+        // Claim the live slot BEFORE spawning. The check + insert are one
+        // critical section, so two concurrent starts cannot both spawn
+        // (double-start race); a failed spawn rolls the claim back below.
+        let (exit_tx, exit_rx) = watch::channel(None::<i32>);
+        let live = Arc::new(Mutex::new(Live {
+            state: ServiceState::Starting,
+            finalized: false,
+            pid: 0,
+            run_id: 0,
+            exit: exit_rx,
+            last_log_ms: AtomicU64::new(now_ms()),
+        }));
+        {
+            let mut map = self.live.lock().await;
+            if let Some(handle) = map.get(name)
+                && !handle.lock().await.finalized
+            {
+                return Ok(false); // live run — idempotent start
+            }
+            map.insert(name.to_string(), live.clone());
+        }
 
         self.transition(
             name,
@@ -124,28 +159,46 @@ impl Supervisor {
         )
         .await?;
 
-        match self.spawn(name, provider, &argv, &cwd, spec).await {
+        match self.spawn(name, &plan, live.clone(), exit_tx).await {
             Ok(()) => Ok(true),
             Err(e) => {
-                self.transition(
+                // Roll back the claim; the spawn failure is terminal (there
+                // is no process to exit, hence Crash with no exit code).
+                let mut l = live.lock().await;
+                l.finalized = true;
+                l.state = ServiceState::Failed;
+                transition_v(
+                    &self.store,
+                    &self.events,
                     name,
                     ServiceState::Starting,
                     ServiceState::Failed,
-                    TransitionCause::Timeout,
+                    TransitionCause::Crash { exit_code: None },
                 )
-                .await?;
+                .await;
+                drop(l);
+                self.remove_if_live(name, &live).await;
                 Err(e)
             }
+        }
+    }
+
+    /// Remove our run's map entry — never one a same-name restart claimed.
+    async fn remove_if_live(&self, name: &str, live: &Arc<Mutex<Live>>) {
+        let mut map = self.live.lock().await;
+        if let Some(cur) = map.get(name)
+            && Arc::ptr_eq(cur, live)
+        {
+            map.remove(name);
         }
     }
 
     async fn spawn(
         &self,
         name: &str,
-        provider: ProviderKind,
-        argv: &[String],
-        cwd: &Path,
-        spec: &ServiceSpec,
+        plan: &SpawnPlan,
+        live: Arc<Mutex<Live>>,
+        exit_tx: watch::Sender<Option<i32>>,
     ) -> Result<()> {
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -157,11 +210,11 @@ impl Supervisor {
             })
             .map_err(io_err)?;
 
-        let mut command = CommandBuilder::new(argv[0].clone());
-        for arg in &argv[1..] {
+        let mut command = CommandBuilder::new(plan.argv[0].clone());
+        for arg in &plan.argv[1..] {
             command.args([arg.clone()]);
         }
-        command.cwd(cwd);
+        command.cwd(&plan.cwd);
         command.env("TERM", "xterm-256color");
         let mut child = pair
             .slave
@@ -177,13 +230,17 @@ impl Supervisor {
                 name.to_string(),
                 None,
                 Some(pid),
-                cwd.display().to_string(),
-                argv.join(" "),
+                plan.cwd.display().to_string(),
+                plan.argv.join(" "),
                 now_ms(),
             )
             .await?;
         self.store
-            .append_log(name.to_string(), format!("$ {}", argv.join(" ")), now_ms())
+            .append_log(
+                name.to_string(),
+                format!("$ {}", plan.argv.join(" ")),
+                now_ms(),
+            )
             .await?;
 
         // PTY bytes → log lines → sqlite + state machine. Own thread, since
@@ -217,35 +274,30 @@ impl Supervisor {
         // lets EOF propagate once the child closes its slave end.
         drop(pair.master);
 
-        // Blocking reap thread: publishes the exit code when the child dies.
-        let (exit_tx, exit_rx) = watch::channel(None::<i32>);
+        // Blocking reap thread: publishes the exit code on the channel
+        // `start()` created when it claimed the slot.
         std::thread::spawn(move || {
             let code = child.wait().ok().map(|s| s.exit_code() as i32);
             drop(child);
             let _ = exit_tx.send(code);
         });
 
-        let live = Arc::new(Mutex::new(Live {
-            state: ServiceState::Starting,
-            pid,
-            run_id,
-            exit: exit_rx.clone(),
-            last_log_ms: AtomicU64::new(now_ms()),
-        }));
-        self.live
-            .lock()
-            .await
-            .insert(name.to_string(), live.clone());
+        // Fill the claimed slot with the real pid + run row.
+        {
+            let mut l = live.lock().await;
+            l.pid = pid;
+            l.run_id = run_id;
+        }
 
         self.spawn_line_consumer(
             name.to_owned(),
-            provider,
+            plan.provider,
             line_rx,
-            spec.ready_when.clone(),
+            plan.ready_when.clone(),
             live.clone(),
         );
         self.spawn_exit_watch(name.to_owned(), live.clone());
-        self.spawn_start_watch(name.to_owned(), live, self.timeout(spec));
+        self.spawn_start_watch(name.to_owned(), live, plan.timeout);
         Ok(())
     }
 
@@ -278,39 +330,29 @@ impl Supervisor {
                 let plain = strip_ansi(&line);
                 match line_match(&plain, provider, ready_when.as_deref()) {
                     Some(Signal::Ready { pattern }) => {
-                        let state = live.lock().await.state;
-                        if state == ServiceState::Starting {
-                            live.lock().await.state = ServiceState::Up;
-                            transition_v(
-                                &store,
-                                &events,
-                                &name,
-                                ServiceState::Starting,
+                        // Gated: a run the exit/start watch already finalized
+                        // can never go `up` retroactively.
+                        gated_transition(&live, &store, &events, &name, |s| {
+                            (s == ServiceState::Starting).then_some((
                                 ServiceState::Up,
                                 TransitionCause::ProviderPattern { pattern },
-                            )
-                            .await;
-                        }
+                            ))
+                        })
+                        .await;
                     }
                     Some(Signal::Compiling { signal }) => {
                         let _ = events.send(StreamEvent::BuildSignal {
                             service: name.clone(),
                             signal: signal.clone(),
                         });
-                        let state = live.lock().await.state;
-                        if state == ServiceState::Up {
-                            live.lock().await.state = ServiceState::Compiling;
-                            transition_v(
-                                &store,
-                                &events,
-                                &name,
-                                ServiceState::Up,
+                        gated_transition(&live, &store, &events, &name, |s| {
+                            (s == ServiceState::Up).then_some((
                                 ServiceState::Compiling,
                                 TransitionCause::ProviderPattern { pattern: signal },
-                            )
-                            .await;
-                        }
-                        if state == ServiceState::Compiling {
+                            ))
+                        })
+                        .await;
+                        if live.lock().await.state == ServiceState::Compiling {
                             schedule_revert_up(
                                 store.clone(),
                                 events.clone(),
@@ -324,19 +366,13 @@ impl Supervisor {
                             service: name.clone(),
                             signal: signal.clone(),
                         });
-                        let state = live.lock().await.state;
-                        if state == ServiceState::Compiling {
-                            live.lock().await.state = ServiceState::Up;
-                            transition_v(
-                                &store,
-                                &events,
-                                &name,
-                                ServiceState::Compiling,
+                        gated_transition(&live, &store, &events, &name, |s| {
+                            (s == ServiceState::Compiling).then_some((
                                 ServiceState::Up,
                                 TransitionCause::ProviderPattern { pattern: signal },
-                            )
-                            .await;
-                        }
+                            ))
+                        })
+                        .await;
                     }
                     Some(Signal::Failure { signal }) => {
                         let _ = events.send(StreamEvent::BuildSignal {
@@ -368,26 +404,42 @@ impl Supervisor {
             }
             let code = exit.borrow().as_ref().copied();
 
-            // Remove the live entry; if some other path got here first, skip.
-            if live_map.lock().await.remove(&name).is_none() {
-                return;
-            }
-            let state = live.lock().await.state;
-            let to = if state == ServiceState::Stopping || code == Some(0) {
-                ServiceState::Idle
-            } else {
-                ServiceState::Failed
-            };
-            let cause = if state == ServiceState::Stopping {
-                TransitionCause::UserRequest
-            } else {
-                TransitionCause::Crash { exit_code: code }
-            };
-            if state != to {
-                transition_v(&store, &events, &name, state, to, cause).await;
+            // Claim terminal finalization: `finalized` flips under the run
+            // lock before the terminal state is recorded, so a racing line
+            // consumer can no longer land an `up` after the crash row, and
+            // the start-watch timeout cannot double-finalize.
+            {
+                let mut l = live.lock().await;
+                if l.finalized {
+                    return; // start-watch timeout won
+                }
+                l.finalized = true;
+                let state = l.state;
+                let to = if state == ServiceState::Stopping || code == Some(0) {
+                    ServiceState::Idle
+                } else {
+                    ServiceState::Failed
+                };
+                let cause = if state == ServiceState::Stopping {
+                    TransitionCause::UserRequest
+                } else {
+                    TransitionCause::Crash { exit_code: code }
+                };
+                l.state = to;
+                if state != to {
+                    transition_v(&store, &events, &name, state, to, cause).await;
+                }
             }
             let _ = store.record_run_end(run_id, now_ms(), code).await;
-            live.lock().await.state = to;
+            // Remove our entry — never one a same-name restart claimed. The
+            // state row is already terminal at this point, so anyone watching
+            // the live map sees absence == final.
+            let mut map = live_map.lock().await;
+            if let Some(cur) = map.get(&name)
+                && Arc::ptr_eq(cur, &live)
+            {
+                map.remove(&name);
+            }
         });
     }
 
@@ -400,18 +452,21 @@ impl Supervisor {
     }
 
     /// Cancel-watch: `starting` never reaching `up` fails after the timeout,
-    /// with the process group killed.
+    /// with the process group killed. Claims the same `finalized` gate the
+    /// exit watch uses, so exactly one of the two finalizers runs.
     fn spawn_start_watch(&self, name: String, live: Arc<Mutex<Live>>, timeout: Duration) {
         let store = self.store.clone();
         let events = self.events.clone();
         let live_map = self.live.clone();
         tokio::spawn(async move {
             tokio::time::sleep(timeout).await;
-            let (state, pid, run_id) = {
-                let l = live.lock().await;
-                (l.state, l.pid, l.run_id)
-            };
-            if state == ServiceState::Starting {
+            let (pid, run_id) = {
+                let mut l = live.lock().await;
+                if l.finalized || l.state != ServiceState::Starting {
+                    return; // reaped, or reached `up` before the deadline
+                }
+                l.finalized = true;
+                l.state = ServiceState::Failed;
                 transition_v(
                     &store,
                     &events,
@@ -421,10 +476,15 @@ impl Supervisor {
                     TransitionCause::Timeout,
                 )
                 .await;
-                group_kill(pid, libc::SIGKILL);
-                let _ = store.record_run_end(run_id, now_ms(), None).await;
-                live.lock().await.state = ServiceState::Failed;
-                live_map.lock().await.remove(&name);
+                (l.pid, l.run_id)
+            };
+            group_kill(pid, libc::SIGKILL);
+            let _ = store.record_run_end(run_id, now_ms(), None).await;
+            let mut map = live_map.lock().await;
+            if let Some(cur) = map.get(&name)
+                && Arc::ptr_eq(cur, &live)
+            {
+                map.remove(&name);
             }
         });
     }
@@ -435,21 +495,23 @@ impl Supervisor {
         let Some(live) = self.live.lock().await.get(name).cloned() else {
             return Ok(false);
         };
-        let (state, pid) = {
+        let pid = {
             let l = live.lock().await;
-            (l.state, l.pid)
+            if l.finalized {
+                return Ok(false); // terminal, map removal imminent
+            }
+            if l.state == ServiceState::Stopping {
+                return Ok(true);
+            }
+            l.pid
         };
-        if state == ServiceState::Stopping {
-            return Ok(true);
+        if !gated_transition(&live, &self.store, &self.events, name, |_| {
+            Some((ServiceState::Stopping, TransitionCause::UserRequest))
+        })
+        .await
+        {
+            return Ok(false); // finalized in the window between the two checks
         }
-        self.transition(
-            name,
-            state,
-            ServiceState::Stopping,
-            TransitionCause::UserRequest,
-        )
-        .await?;
-        live.lock().await.state = ServiceState::Stopping;
         group_kill(pid, libc::SIGTERM);
         // The exit finalizer removes the live entry when the child is reaped.
         if !self.wait_reaped(name, STOP_GRACE).await {
@@ -583,18 +645,10 @@ fn schedule_revert_up(
 ) {
     tokio::spawn(async move {
         tokio::time::sleep(COMPILING_IDLE).await;
-        if live.lock().await.state == ServiceState::Compiling {
-            live.lock().await.state = ServiceState::Up;
-            transition_v(
-                &store,
-                &events,
-                &name,
-                ServiceState::Compiling,
-                ServiceState::Up,
-                TransitionCause::Timeout,
-            )
-            .await;
-        }
+        gated_transition(&live, &store, &events, &name, |s| {
+            (s == ServiceState::Compiling).then_some((ServiceState::Up, TransitionCause::Timeout))
+        })
+        .await;
     });
 }
 
@@ -617,6 +671,31 @@ async fn transition_v(
         tracing::warn!("transition record failed: {e}");
     }
     let _ = events.send(StreamEvent::Transition(t));
+}
+
+/// Gated live transition — the terminal-finalization gate. Claims and records
+/// one transition atomically: the run lock is held across the sqlite write so
+/// the recorded order matches the in-memory order, and the `finalized` check
+/// makes a terminal run immune to everything else (late PTY lines, stop
+/// requests, revert timers). Returns true when the transition fired.
+async fn gated_transition(
+    live: &Arc<Mutex<Live>>,
+    store: &Arc<Store>,
+    events: &EventSender<StreamEvent>,
+    name: &str,
+    pred: impl FnOnce(ServiceState) -> Option<(ServiceState, TransitionCause)>,
+) -> bool {
+    let mut l = live.lock().await;
+    if l.finalized {
+        return false;
+    }
+    let Some((to, cause)) = pred(l.state) else {
+        return false;
+    };
+    let from = l.state;
+    l.state = to;
+    transition_v(store, events, name, from, to, cause).await;
+    true
 }
 
 /// Strip CSI/ANSI escape sequences: `ESC [ ... <letter>` (colors, cursor

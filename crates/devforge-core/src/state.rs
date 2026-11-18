@@ -21,6 +21,7 @@ pub enum TransitionCause {
     Crash { exit_code: Option<i32> },
     Timeout,
     Watchdog,
+    DaemonRestart,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

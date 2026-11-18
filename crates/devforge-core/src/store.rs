@@ -279,6 +279,38 @@ impl Store {
             })
     }
 
+    /// Pids of runs a dead daemon never closed — crash-recovery sweep input.
+    pub async fn open_run_pids(&self) -> Result<Vec<i32>> {
+        self.conn
+            .call(move |conn| -> rusqlite::Result<_> {
+                let mut stmt = conn
+                    .prepare("SELECT pid FROM runs WHERE ended_at IS NULL AND pid IS NOT NULL")?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, Option<i32>>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows.into_iter().flatten().collect())
+            })
+            .await
+            .map_err(|e| EngineError::StoreQuery {
+                message: e.to_string(),
+            })
+    }
+
+    /// Close all run rows a dead daemon left open. Returns how many.
+    pub async fn close_open_runs(&self, at_unix_ms: u64) -> Result<u64> {
+        self.conn
+            .call(move |conn| -> rusqlite::Result<u64> {
+                Ok(conn.execute(
+                    "UPDATE runs SET ended_at = ?1 WHERE ended_at IS NULL",
+                    params![at_unix_ms as i64],
+                )? as u64)
+            })
+            .await
+            .map_err(|e| EngineError::StoreQuery {
+                message: e.to_string(),
+            })
+    }
+
     /// Last `tail` event rows for an `event_query`, newest last; optional
     /// `service`/`kind` filters.
     pub async fn event_query(
