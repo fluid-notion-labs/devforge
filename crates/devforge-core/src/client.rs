@@ -42,7 +42,7 @@ pub struct ServiceInfo {
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Logs {
     #[serde(default)]
-    pub lines: Vec<crate::store::LogRow>,
+    pub lines: Vec<crate::ipc::LogRow>,
     #[serde(default)]
     pub has_more: bool,
 }

@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/devforge-core", "crates/devforge-tui", "crates/devforge-cli"]
-# gpui is a future member (M4) — kept out so `cargo build` fetches no zed deps.
-exclude = ["crates/devforge-gpui"]
+members = ["crates/devforge-core", "crates/devforge-tui", "crates/devforge-cli", "crates/devforge-gpui"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -24,4 +22,39 @@ rusqlite_migration = "2"
 tempfile = "3"
 ratatui = "0.29"
 crossterm = "0.29"
-gpui = { git = "https://github.com/zed-industries/zed" }
+# Same vendored gpui-unofficial closure as pa-merida (path deps, not zed git):
+# one provenance for every gpui consumer on this box. The fork republishes
+# its internal crates on crates.io with -gpui-unofficial suffixes; the
+# [patch.crates-io] stanza below pins every one to the same vendored tree.
+gpui = { package = "gpui-unofficial", path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui", features = ["wgpu"] }
+gpui_platform = { package = "gpui-platform-gpui-unofficial", path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_platform" }
+
+# Mirror the vendored gpui-unofficial crate closure into this workspace: a
+# dependency's own [patch.crates-io] does not propagate, and the vendored gpui
+# crate names its siblings by their published -gpui-unofficial crates.io names.
+[patch.crates-io]
+gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui" }
+collections-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/collections-gpui-unofficial" }
+derive-refineable-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/derive-refineable-gpui-unofficial" }
+gpui-apple-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-apple-gpui-unofficial" }
+gpui-linux-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_linux" }
+gpui-macos-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-macos-gpui-unofficial" }
+gpui-macros-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-macros-gpui-unofficial" }
+gpui-platform-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_platform" }
+gpui-shared-string-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-shared-string-gpui-unofficial" }
+gpui-util-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-util-gpui-unofficial" }
+gpui-web-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-web-gpui-unofficial" }
+gpui-wgpu-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_wgpu" }
+gpui-windows-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-windows-gpui-unofficial" }
+http-client-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/http-client-gpui-unofficial" }
+media-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/media-gpui-unofficial" }
+path-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/path-gpui-unofficial" }
+perf-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/perf-gpui-unofficial" }
+refineable-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/refineable-gpui-unofficial" }
+scheduler-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/scheduler-gpui-unofficial" }
+sum-tree-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/sum-tree-gpui-unofficial" }
+util-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/util-gpui-unofficial" }
+util-macros-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/util-macros-gpui-unofficial" }
+zlog-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/zlog-gpui-unofficial" }
+ztracing-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/ztracing-gpui-unofficial" }
+ztracing-macro-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/ztracing-macro-gpui-unofficial" }

@@ -10,6 +10,7 @@ use tokio_rusqlite::Connection;
 use tracing::info;
 
 use crate::error::{EngineError, Result};
+use crate::ipc::LogRow;
 use crate::state::{ServiceState, Transition};
 
 /// Schema history. Every change appends a migration; never edit an applied one.
@@ -331,13 +332,6 @@ pub struct ServiceStateRow {
     pub last_exit: Option<i32>,
     pub profile: Option<String>,
     pub updated_at: u64,
-}
-
-/// Row of a `log_line` event.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct LogRow {
-    pub at: u64,
-    pub line: String,
 }
 
 /// Row of an `events` query result.

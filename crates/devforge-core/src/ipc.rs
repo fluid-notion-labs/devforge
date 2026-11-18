@@ -76,6 +76,14 @@ pub enum StreamEvent {
 
 pub const DEFAULT_SOCKET_PATH: &str = ".devforge/socket";
 
+/// Row of a `service_logs` reply payload and of `log_line` store rows.
+/// Lives here (the wire module) so contract-only front-ends need no engine.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LogRow {
+    pub at: u64,
+    pub line: String,
+}
+
 /// Spawn the engine sibling binary detached (`devforge serve`):
 /// re-exec under setsid, stdio → `<root>/.devforge/daemon.log`, parent
 /// returns with the child handle. Shared by the TUI and CLI on-demand boot.
@@ -107,6 +115,9 @@ pub fn spawn_detached_daemon(root: &std::path::Path) -> std::io::Result<std::pro
         Command::new(&engine)
             .arg("serve")
             .env("DEVFORGE_FOREGROUND", "1")
+            // The daemon takes its repo root from its cwd; anchor it to
+            // `root` so GUI clients can spawn it from any working dir.
+            .current_dir(root)
             .stdout(Stdio::from(logf))
             .stderr(Stdio::from(errf))
             .stdin(Stdio::null())

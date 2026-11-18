@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2024"
 description = "GPUI front-end for devforge (M4): same IPC contract as the TUI"
 
-# Not built yet: see README.md. Depends on devforge-core per the design
-# (front-ends are pure IPC clients), but keep it out of the build for now.
-#
-# [dependencies]
-# devforge-core = { path = "../devforge-core" }
-# gpui = { workspace = true }
-# tokio = { workspace = true }
-# anyhow = { workspace = true }
+[dependencies]
+devforge-core = { path = "../devforge-core" }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+serde_json.workspace = true

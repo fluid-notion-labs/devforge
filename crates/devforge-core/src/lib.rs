@@ -1,9 +1,14 @@
 pub mod client;
+#[cfg(feature = "engine")]
 pub mod config;
 pub mod error;
 pub mod ipc;
+#[cfg(feature = "engine")]
 pub mod provider;
+#[cfg(feature = "engine")]
 pub mod server;
 pub mod state;
+#[cfg(feature = "engine")]
 pub mod store;
+#[cfg(feature = "engine")]
 pub mod supervisor;
