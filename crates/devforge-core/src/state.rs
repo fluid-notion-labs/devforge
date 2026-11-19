@@ -17,8 +17,16 @@ pub enum ServiceState {
 #[serde(rename_all = "snake_case", tag = "cause")]
 pub enum TransitionCause {
     UserRequest,
-    ProviderPattern { pattern: String },
-    Crash { exit_code: Option<i32> },
+    ProviderPattern {
+        pattern: String,
+    },
+    Crash {
+        exit_code: Option<i32>,
+    },
+    /// Run-to-completion success (exit 0 -> idle); `Crash` is failure only.
+    Exit {
+        exit_code: i32,
+    },
     Timeout,
     Watchdog,
     DaemonRestart,

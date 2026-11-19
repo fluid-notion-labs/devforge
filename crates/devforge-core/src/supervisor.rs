@@ -422,6 +422,8 @@ impl Supervisor {
                 };
                 let cause = if state == ServiceState::Stopping {
                     TransitionCause::UserRequest
+                } else if code == Some(0) {
+                    TransitionCause::Exit { exit_code: 0 }
                 } else {
                     TransitionCause::Crash { exit_code: code }
                 };
