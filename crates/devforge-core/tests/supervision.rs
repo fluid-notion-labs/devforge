@@ -535,6 +535,58 @@ ready_when = "boot"
         .await;
 }
 
+/// A spawn failure (bad argv) rolls back as a `crash` transition with no
+/// exit code — instant, and never the start-watch `timeout` cause (89f4490e).
+#[tokio::test]
+async fn spawn_failure_records_crash_not_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = tmp.path().join(".devforge");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(
+        dev.join("scenario.toml"),
+        r#"
+[scenario]
+name = "t"
+
+[services.bad]
+provider = "exec"
+command = "definitely-not-a-real-binary-xyz"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::open(tmp.path().to_path_buf()).await.unwrap();
+
+    let reply = engine
+        .dispatch(Verb::ServiceStart {
+            name: "bad".into(),
+            wait_for_ready: Some(true),
+        })
+        .await;
+    let Reply::Err { message } = reply else {
+        panic!("bad argv must surface a spawn error: {reply:?}");
+    };
+    assert!(message.contains("spawn `bad`"), "{message}");
+
+    let Reply::Ok(events) = engine
+        .dispatch(Verb::EventQuery {
+            filter: Some("service=bad".into()),
+        })
+        .await
+    else {
+        panic!("event query failed");
+    };
+    let rows = events["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}"); // starting, then the rollback row
+    assert_eq!(
+        rows[0]["payload"].as_str().unwrap(),
+        "{\"cause\":\"user_request\"}"
+    );
+    assert_eq!(
+        rows[1]["payload"].as_str().unwrap(),
+        "{\"cause\":\"crash\",\"exit_code\":null}"
+    );
+}
+
 /// ScenarioStatus view: service state as the reply serializes it.
 async fn live_state(engine: &Engine, name: &str) -> Option<String> {
     let Reply::Ok(status) = engine.dispatch(Verb::ScenarioStatus).await else {
