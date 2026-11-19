@@ -66,6 +66,23 @@ Deferred, planned: `rusqlite` (M0 store), `portable-pty` (PTY spawn, spec
 §Engine), an MCP SDK or hand-rolled socket framing (MCP is JSON over the
 socket; evaluate when the verbs stabilize).
 
+## Daemon environment
+
+- The daemon (`devforge serve`, or the detached boot from the TUI/CLI via
+  `spawn_detached_daemon`) inherits the environment of the client process
+  that starts it. It sets nothing itself; service children additionally get
+  `TERM=xterm-256color` for the PTY.
+- Devforge never sets `CARGO_TARGET_DIR`: `cargo` services build wherever
+  the user's cargo resolves the target dir — repo-local `target/` by
+  default, or the user's global `[build] target-dir` in `~/.cargo/config.toml`
+  if configured (on this machine that redirects every cargo invocation to
+  `/data/cargo-targets`, daemon-spawned ones included).
+- `spawn_detached_daemon` resolves the engine binary next to `current_exe()`
+  (same target dir / install prefix). With a shared global target dir, run
+  clients from the same layout the daemon was built into — a stale
+  repo-local `target/debug/` copy next to a client binary is what gets
+  exec'd, not the fresh shared build.
+
 ## Invariants
 
 1. Exactly one engine API: `devforge_core::ipc`. TUI/GPUI/MCP are three
