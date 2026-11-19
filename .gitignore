@@ -4,3 +4,4 @@ pview/
 .devforge/
 node_modules
 test-repos/
+tmp/
