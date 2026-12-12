@@ -16,8 +16,8 @@ shell-words = "1"
 portable-pty = { version = "0.9" } # service children under a PTY: ANSI output survives
 libc = { version = "0.2" }        # process-group kill for stop semantics
 glob = { version = "0.3" }        # job staleness: stale_when glob vs stamp mtime
-rusqlite = { version = "0.40", features = ["bundled"] }
-tokio-rusqlite = "0.8"
+rusqlite = { version = "0.43", features = ["bundled"] }
+tokio-rusqlite = "0.10"
 rusqlite_migration = "2"
 tempfile = "3"
 ratatui = "0.29"
@@ -26,35 +26,35 @@ crossterm = "0.29"
 # one provenance for every gpui consumer on this box. The fork republishes
 # its internal crates on crates.io with -gpui-unofficial suffixes; the
 # [patch.crates-io] stanza below pins every one to the same vendored tree.
-gpui = { package = "gpui-unofficial", path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui", features = ["wgpu"] }
-gpui_platform = { package = "gpui-platform-gpui-unofficial", path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_platform" }
+gpui = { package = "gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb", features = ["wgpu"] }
+gpui_platform = { package = "gpui-platform-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
 
 # Mirror the vendored gpui-unofficial crate closure into this workspace: a
 # dependency's own [patch.crates-io] does not propagate, and the vendored gpui
 # crate names its siblings by their published -gpui-unofficial crates.io names.
 [patch.crates-io]
-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui" }
-collections-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/collections-gpui-unofficial" }
-derive-refineable-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/derive-refineable-gpui-unofficial" }
-gpui-apple-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-apple-gpui-unofficial" }
-gpui-linux-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_linux" }
-gpui-macos-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-macos-gpui-unofficial" }
-gpui-macros-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-macros-gpui-unofficial" }
-gpui-platform-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_platform" }
-gpui-shared-string-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-shared-string-gpui-unofficial" }
-gpui-util-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-util-gpui-unofficial" }
-gpui-web-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-web-gpui-unofficial" }
-gpui-wgpu-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui_wgpu" }
-gpui-windows-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/gpui-windows-gpui-unofficial" }
-http-client-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/http-client-gpui-unofficial" }
-media-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/media-gpui-unofficial" }
-path-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/path-gpui-unofficial" }
-perf-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/perf-gpui-unofficial" }
-refineable-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/refineable-gpui-unofficial" }
-scheduler-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/scheduler-gpui-unofficial" }
-sum-tree-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/sum-tree-gpui-unofficial" }
-util-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/util-gpui-unofficial" }
-util-macros-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/util-macros-gpui-unofficial" }
-zlog-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/zlog-gpui-unofficial" }
-ztracing-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/ztracing-gpui-unofficial" }
-ztracing-macro-gpui-unofficial = { path = "/data/projects/explorations/vendor/gpui-unofficial/crates/ztracing-macro-gpui-unofficial" }
+gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+collections-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+derive-refineable-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-apple-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-linux-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-macos-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-macros-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-platform-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-shared-string-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-util-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-web-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-wgpu-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+gpui-windows-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+http-client-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+media-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+path-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+perf-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+refineable-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+scheduler-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+sum-tree-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+util-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+util-macros-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+zlog-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+ztracing-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
+ztracing-macro-gpui-unofficial = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "f621106b42147cb796b13eab9d55b61ea5bcb3bb" }
